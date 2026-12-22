@@ -5,12 +5,24 @@ import { canSwapCtrlCmd } from './input.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
-  if (path === 'direct') return 'Direct';
+  if (path === 'direct') return 'Tailscale Direct';
+  if (path === 'lan') return 'LAN Direct';
   if (path.startsWith('relay:')) {
     const region = path.slice(6).trim();
-    return region ? 'DERP (' + region + ')' : 'DERP';
+    return region ? 'DERP Relay (' + region + ')' : 'DERP Relay';
   }
-  return '';
+  return path;
+}
+
+export function formatPipelineEstimateMs({ encodeMs = null, rttMs = null, jitterMs = null, decodeMs = null } = {}) {
+  const parts = [];
+  let sum = 0;
+  if (Number.isFinite(encodeMs) && encodeMs >= 0) { sum += encodeMs; parts.push(`enc ${encodeMs.toFixed(1)}`); }
+  if (Number.isFinite(rttMs) && rttMs >= 0) { const oneWay = rttMs / 2; sum += oneWay; parts.push(`rtt/2 ${oneWay.toFixed(1)}`); }
+  if (Number.isFinite(jitterMs) && jitterMs >= 0) { sum += jitterMs; parts.push(`jb ${jitterMs.toFixed(1)}`); }
+  if (Number.isFinite(decodeMs) && decodeMs >= 0) { sum += decodeMs; parts.push(`dec ${decodeMs.toFixed(1)}`); }
+  if (!parts.length) return '';
+  return `~${sum.toFixed(1)} ms partial (${parts.join(' + ')}; excl. display scanout)`;
 }
 
 export function el(tag, text, css) {
@@ -93,6 +105,30 @@ export function renderStreamPanel({
   content.append(el('p', t('panel.streamModeDesc'), 'sub'));
   segmentedField(
     content,
+    'Performance Profile',
+    [
+      ['low-latency', 'Low Latency'],
+      ['balanced', 'Balanced'],
+      ['quality', 'Quality'],
+    ],
+    prefs.profile || 'balanced',
+    (v) => preference('profile', v),
+  );
+  segmentedField(
+    content,
+    'Target FPS',
+    [
+      ['0', 'Auto'],
+      ['30', '30'],
+      ['60', '60'],
+      ['90', '90'],
+      ['120', '120'],
+    ],
+    String(prefs.fpsPref ?? 0),
+    (v) => preference('fpsPref', Number(v)),
+  );
+  segmentedField(
+    content,
     t('panel.statsHud'),
     [
       ['off', t('panel.off')],
@@ -145,9 +181,12 @@ export function renderStreamPanel({
     readings.append(el('dt', label), value);
     return value;
   }
-  const sender = reading('Host Encoder');
-  const receiver = reading('Browser Decoder');
-  const network = reading('Connection');
+  const sender = reading('Host Capture & Encode');
+  const receiver = reading('Client Receive / Decode / Render');
+  const latencyRow = reading('Latency Breakdown (RTT != E2E)');
+  const lossRow = reading('Drops & Bitrate');
+  const network = reading('Connection Path');
+  const memoryRow = reading('Memory (Host / Client)');
   const relayFixRow = el('dd', null, 'relay-fix-row');
   relayFixRow.hidden = true;
   const relayFixBtn = el('button', t('panel.relayFixAction'), 'relay-fix-btn');
@@ -158,6 +197,66 @@ export function renderStreamPanel({
   let lastNetworkPath = '';
   let lastRttText = '';
   let lastMbpsText = '';
+  let lastEncodeMs = null;
+  let lastDecodeMs = null;
+  let lastJitterMs = null;
+  let lastRttMs = null;
+  let lastHostRam = '';
+  let renderFpsValue = null;
+  let renderFramesCount = 0;
+  let renderWinStart = performance.now();
+  let renderCbHandle = 0;
+  const screenEl = typeof document !== 'undefined' ? document.getElementById('screen') : null;
+  const stopRenderCounter = () => {
+    if (renderCbHandle && screenEl?.cancelVideoFrameCallback) {
+      try { screenEl.cancelVideoFrameCallback(renderCbHandle); } catch {}
+    }
+    renderCbHandle = 0;
+  };
+  const startRenderCounter = () => {
+    if (renderCbHandle || !screenEl?.requestVideoFrameCallback) return;
+    renderWinStart = performance.now();
+    renderFramesCount = 0;
+    const tick = (now) => {
+      renderCbHandle = 0;
+      if (!details.open || !details.isConnected) return;
+      renderFramesCount++;
+      const dt = (now - renderWinStart) / 1000;
+      if (dt >= 0.5) {
+        renderFpsValue = Math.round(renderFramesCount / dt);
+        renderWinStart = now;
+        renderFramesCount = 0;
+      }
+      renderCbHandle = screenEl.requestVideoFrameCallback(tick);
+    };
+    renderCbHandle = screenEl.requestVideoFrameCallback(tick);
+  };
+  const updateLatencySummary = () => {
+    const est = formatPipelineEstimateMs({
+      encodeMs: lastEncodeMs,
+      rttMs: lastRttMs,
+      jitterMs: lastJitterMs,
+      decodeMs: lastDecodeMs,
+    });
+    const rttPart = Number.isFinite(lastRttMs) ? `RTT ${lastRttMs.toFixed(1)} ms` : 'RTT —';
+    const jbPart = Number.isFinite(lastJitterMs) ? `JB ${lastJitterMs.toFixed(1)} ms` : '';
+    latencyRow.textContent = join(rttPart, jbPart, est) || 'Waiting for timing…';
+  };
+  const readAndroidMemSummary = () => {
+    try {
+      const bridge = window.TailRemoteExtendAndroid;
+      if (bridge?.getDeviceMemoryJson) {
+        const info = JSON.parse(bridge.getDeviceMemoryJson());
+        if (info && Number.isFinite(info.appTotalPssMB)) {
+          return `Android PSS ${info.appTotalPssMB.toFixed(1)} MB (incl. WebView where reported)`;
+        }
+      }
+    } catch {}
+    return '';
+  };
+  const updateMemorySummary = () => {
+    memoryRow.textContent = join(lastHostRam, readAndroidMemSummary()) || 'Waiting for telemetry…';
+  };
 
   relayFixBtn.onclick = async () => {
     const path = formatNetworkPath(lastNetworkPath) || 'DERP';
@@ -253,17 +352,33 @@ export function renderStreamPanel({
     try {
       const record = await api('/api/sessions/' + encodeURIComponent(session.id) + '/stats');
       if (!isVisible(session)) return;
-      sender.textContent =
-        mediaReadout(
-          record,
-          'encoderImplementation',
-          'powerEfficientEncoder',
-          'totalEncodeTime',
-          'framesEncoded',
-          previousSender,
-        ) || 'Waiting for encoder…';
-      lastNetworkPath = record.networkPath || '';
+      const encCount = record.framesEncoded - (previousSender?.framesEncoded ?? 0);
+      const encSec = record.totalEncodeTime - (previousSender?.totalEncodeTime ?? 0);
+      if (encCount > 0 && encSec >= 0) {
+        lastEncodeMs = (encSec * 1000) / encCount;
+      }
+      const capFps = Number.isFinite(record.captureFpsActual) ? Math.round(record.captureFpsActual) : null;
+      const encFps = Number.isFinite(record.encodeFpsActual) ? Math.round(record.encodeFpsActual) : null;
+      sender.textContent = join(
+        record.captureMode && String(record.captureMode).toUpperCase(),
+        capFps !== null && `cap ${capFps} fps${record.staticThrottled ? ' (static)' : ''}`,
+        encFps !== null && `enc ${encFps} fps`,
+        record.encoderImplementation,
+        record.powerEfficientEncoder === true ? 'HW' : (record.encoderImplementation ? 'SW' : ''),
+        record.frameWidth && record.frameHeight && `${record.frameWidth} × ${record.frameHeight}`,
+        Number.isFinite(lastEncodeMs) && `${lastEncodeMs.toFixed(1)} ms/f`,
+        record.framesDroppedStale > 0 && `stale-drop ${record.framesDroppedStale}`,
+      ) || 'Waiting for encoder…';
+      if (Number.isFinite(record.hostProcessRamMB) && record.hostProcessRamMB > 0) {
+        const vram = Number.isFinite(record.hostGpuVramMB) && record.hostGpuVramMB > 0
+          ? ` / VRAM ${record.hostGpuVramMB.toFixed(0)} MB`
+          : '';
+        lastHostRam = `Host RAM ${record.hostProcessRamMB.toFixed(0)} MB${vram}`;
+      }
+      lastNetworkPath = record.networkPath || (getHost()?.direct ? 'lan' : '');
       renderNetwork();
+      updateLatencySummary();
+      updateMemorySummary();
       previousSender = record;
     } catch (error) {
       if (isVisible(session)) sender.textContent = error?.message || String(error);
@@ -284,23 +399,42 @@ export function renderStreamPanel({
     const pair = report.get(report.get(inbound.transportId)?.selectedCandidatePairId);
     const dt = previousReceiver ? (inbound.timestamp - previousReceiver.timestamp) / 1000 : 0;
     const bits = (inbound.bytesReceived - previousReceiver?.bytesReceived) * 8;
+    const dRxFrames = previousReceiver ? Math.max(0, (inbound.framesReceived ?? 0) - (previousReceiver.framesReceived ?? 0)) : 0;
+    const dDecFrames = previousReceiver ? Math.max(0, (inbound.framesDecoded ?? 0) - (previousReceiver.framesDecoded ?? 0)) : 0;
+    const dDecSec = previousReceiver ? Math.max(0, (inbound.totalDecodeTime ?? 0) - (previousReceiver.totalDecodeTime ?? 0)) : 0;
+    const dJbSec = previousReceiver ? Math.max(0, (inbound.jitterBufferDelay ?? 0) - (previousReceiver.jitterBufferDelay ?? 0)) : 0;
+    const dJbCnt = previousReceiver ? Math.max(0, (inbound.jitterBufferEmittedCount ?? 0) - (previousReceiver.jitterBufferEmittedCount ?? 0)) : 0;
+    const dPktsRecv = previousReceiver ? Math.max(0, (inbound.packetsReceived ?? 0) - (previousReceiver.packetsReceived ?? 0)) : 0;
+    const dPktsLost = previousReceiver ? Math.max(0, (inbound.packetsLost ?? 0) - (previousReceiver.packetsLost ?? 0)) : 0;
+    const rxFps = dt > 0 ? Math.round(dRxFrames / dt) : null;
+    const decFps = Number.isFinite(inbound.framesPerSecond) ? Math.round(inbound.framesPerSecond) : (dt > 0 ? Math.round(dDecFrames / dt) : null);
+    if (dDecFrames > 0 && dDecSec >= 0) lastDecodeMs = (dDecSec * 1000) / dDecFrames;
+    if (dJbCnt > 0 && dJbSec >= 0) lastJitterMs = (dJbSec * 1000) / dJbCnt;
+    lastRttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
+    const lossPct = (dPktsRecv + dPktsLost) > 0 ? (dPktsLost * 100) / (dPktsRecv + dPktsLost) : 0;
+    const totalDecAndDrop = (inbound.framesDecoded ?? 0) + (inbound.framesDropped ?? 0);
+    const dropPct = totalDecAndDrop > 0 ? ((inbound.framesDropped ?? 0) * 100) / totalDecAndDrop : 0;
     receiver.textContent = join(
-      codec,
-      mediaReadout(
-        inbound,
-        'decoderImplementation',
-        'powerEfficientDecoder',
-        'totalDecodeTime',
-        'framesDecoded',
-        previousReceiver,
-      ),
-      Number.isFinite(inbound.framesDropped) && `dropped ${inbound.framesDropped}`,
+      codec && codec.toUpperCase(),
+      inbound.decoderImplementation,
+      inbound.powerEfficientDecoder === true ? 'HW' : (inbound.decoderImplementation ? 'SW' : ''),
+      rxFps !== null && `rx ${rxFps}`,
+      decFps !== null && `dec ${decFps}`,
+      renderFpsValue !== null && `ren ${renderFpsValue} fps`,
+      Number.isFinite(lastDecodeMs) && `${lastDecodeMs.toFixed(1)} ms/f`,
     );
-    lastRttText = Number.isFinite(pair?.currentRoundTripTime)
-      ? `${Math.round(pair.currentRoundTripTime * 1000)} ms RTT`
-      : '';
     lastMbpsText = dt > 0 && bits >= 0 ? (bits / 1e6 / dt).toFixed(1) + ' Mbps' : '';
+    const targetMbps = previousSender?.targetBitrate ? `target ${(previousSender.targetBitrate / 1e6).toFixed(1)} Mbps` : '';
+    lossRow.textContent = join(
+      lastMbpsText,
+      targetMbps,
+      `loss ${lossPct.toFixed(1)}%`,
+      `drop ${dropPct.toFixed(1)}% (${inbound.framesDropped ?? 0})`,
+    );
+    lastRttText = Number.isFinite(lastRttMs) ? `RTT ${Math.round(lastRttMs)} ms` : '';
     renderNetwork();
+    updateLatencySummary();
+    updateMemorySummary();
     previousReceiver = inbound;
   }
   const resetSessionStats = (session) => {
@@ -319,7 +453,9 @@ export function renderStreamPanel({
   details.ontoggle = () => {
     stopStats?.();
     stopStats = null;
+    stopRenderCounter();
     if (!details.open) return;
+    startRenderCounter();
     const session = getCurrent();
     if (session?.id && isVisible(session)) {
       resetSessionStats(session);
@@ -345,6 +481,7 @@ export function renderStreamPanel({
     dispose() {
       stopStats?.();
       stopStats = null;
+      stopRenderCounter();
       clearTimeout(relayCopyTimer);
       relayCopyTimer = null;
     },

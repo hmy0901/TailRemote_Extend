@@ -9,7 +9,7 @@ export { canSwapCtrlCmd };
 const buttonBits = [1, 4, 2, 8, 16];
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getDisplay, getInputSettings, getCursorSync, onPointerType, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
   let wireButtons = 0;
   let flushPendingTapRef = null;
@@ -358,6 +358,34 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
   }
 
+  stage.addEventListener('pointerdown', (event) => {
+    if (event.pointerType) onPointerType?.(event.pointerType, event);
+    if (event.pointerType === 'mouse') {
+      getCursorSync?.()?.setHardwareMouseInStage(true);
+      setHardwarePointer(true);
+    } else if (event.pointerType === 'pen') {
+      setHardwarePointer(false);
+    }
+  }, { passive: true });
+  stage.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'pen' && event.buttons === 0) {
+      const p = pointAt(event.clientX, event.clientY);
+      if (p) {
+        state.pos = p;
+        getCursorSync?.()?.recordLocalPointer(getDisplay?.()?.id, p.x, p.y, 'local-pen');
+        pointer('move', 0, modifiers(event));
+      }
+    } else if (event.pointerType === 'mouse') {
+      getCursorSync?.()?.setHardwareMouseInStage(true);
+      setHardwarePointer(true);
+    }
+  }, { passive: true });
+  stage.addEventListener('pointerleave', (event) => {
+    if (event.pointerType === 'mouse') {
+      getCursorSync?.()?.setHardwareMouseInStage(false);
+    }
+  }, { passive: true });
+
   stage.addEventListener('mousedown', (event) => {
     reconcileButtons(event);
     if (event.button === 3 || event.button === 4) event.preventDefault();
@@ -375,6 +403,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     const p = pointAt(event.clientX, event.clientY, Boolean(state.buttons));
     if (!p) return;
     state.pos = p;
+    getCursorSync?.()?.recordLocalPointer(getDisplay?.()?.id, p.x, p.y, 'local-mouse');
     pointer('move', 0, modifiers(event));
   });
   document.addEventListener('mouseleave', () => clearHudAvoidance());
@@ -629,6 +658,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     cancelGesture,
     cancelSoftKeyboard,
     isTouchGestureActive,
+    setHardwarePointer,
     openSoftKeyboard,
     closeSoftKeyboard,
     isSoftKeyboardOpen,
@@ -639,6 +669,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     touchCursor,
     softKeyboard,
     mode,
+    getInputSettings,
+    getCursorSync,
     state,
     modifiers,
     pointAt,
@@ -762,6 +794,15 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     },
     syncCursor() {
       renderCursor();
+    },
+    applyHostCursor(x, y) {
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        state.pos = { x: clamp(x), y: clamp(y) };
+      }
+      renderCursor();
+    },
+    getCursorPos() {
+      return { ...state.pos };
     },
     flushPendingTap,
     mouseButtonDown(button) {

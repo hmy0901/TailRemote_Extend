@@ -372,9 +372,28 @@ export async function setViewerOffer(pc, display, fps, codec, preferHdr = false)
   return { hevcLevel: preferHdr ? (verifiedMain10Level ?? verifiedMainLevel) : verifiedMainLevel };
 }
 
-export function createJitterBufferController(pc, isActive) {
+export function computeJitterBufferTargetMs(rttMs, profile = 'balanced') {
+  if (!Number.isFinite(rttMs) || rttMs < 0) return profile === 'quality' ? 20 : 0;
+  if (profile === 'low-latency') {
+    if (rttMs >= 60) return 25;
+    if (rttMs >= 25) return 10;
+    return 0;
+  }
+  if (profile === 'quality') {
+    if (rttMs >= 80) return 60;
+    if (rttMs >= 20) return 35;
+    return 15;
+  }
+  // 'balanced': never fall back to null (~50ms browser default) on fast LAN/tailnet links.
+  if (rttMs >= 80) return 45;
+  if (rttMs >= 30) return 25;
+  if (rttMs >= 10) return 12;
+  return 0;
+}
+
+export function createJitterBufferController(pc, isActive, getProfile = () => 'balanced') {
   let videoReceiver = null;
-  let targetMs = null;
+  let targetMs = undefined;
   let timer = null;
   const apply = (ms) => {
     if (!videoReceiver || targetMs === ms) return;
@@ -401,12 +420,7 @@ export function createJitterBufferController(pc, isActive) {
         }
       }
       const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
-      if (rttMs !== null) {
-        if (rttMs >= 80) apply(50);
-        else if (rttMs >= 20) apply(30);
-        else if (rttMs < 3) apply(0);
-        else if (rttMs < 15) apply(null);
-      }
+      apply(computeJitterBufferTargetMs(rttMs, getProfile()));
     } catch {}
   };
   const schedule = (delayMs, step = 0) => {
@@ -415,12 +429,18 @@ export function createJitterBufferController(pc, isActive) {
     timer = setTimeout(async () => {
       timer = null;
       await probe();
-      schedule(step === 0 ? 400 : (step === 1 ? 900 : 5000), step + 1);
+      schedule(step === 0 ? 400 : (step === 1 ? 900 : 3000), step + 1);
     }, delayMs);
   };
   return {
-    setReceiver(receiver) { videoReceiver = receiver || null; },
-    start() { schedule(200, 0); },
+    setReceiver(receiver) {
+      videoReceiver = receiver || null;
+      if (videoReceiver) apply(computeJitterBufferTargetMs(0, getProfile()));
+    },
+    refresh() {
+      void probe();
+    },
+    start() { schedule(150, 0); },
     stop,
   };
 }

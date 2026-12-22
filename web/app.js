@@ -1,10 +1,17 @@
 import { api, getClientId } from './api.js';
 import { setAudioOffer } from './codec.js';
+import { createCursorSyncController } from './cursor-sync.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
+import {
+  loadInputSettings,
+  matchesHotkeyEvent,
+  resolveModeForPointer,
+  saveInputSettings,
+} from './input-modes.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
 import { createMultiDisplayWorkspace } from './multi-session.js';
@@ -44,6 +51,8 @@ function measureViewerHz() {
 const DEFAULTS = {
   codec: 'auto',
   dataSaver: false,
+  profile: 'balanced',
+  fpsPref: 0, // 0 = Auto (60 default, or 90/120 if display/viewer supports), 30, 60, 90, 120
   audio: true,
   touch: 'mouse',
   view: 'fit',
@@ -86,6 +95,99 @@ function startViewer() {
     autoExtendOnConnect = Boolean(enabled);
     try { localStorage.setItem('tailremote_extend.autoExtend', autoExtendOnConnect ? '1' : '0'); } catch {}
   };
+  let inputSettings = loadInputSettings(undefined, touchViewer);
+  let captureActive = false;
+  let panToolActive = false;
+  const cursorSync = createCursorSyncController();
+  const getInputSettings = () => inputSettings;
+  const updateInputSettings = (patch) => {
+    inputSettings = saveInputSettings({ ...inputSettings, ...patch });
+    if (prefs) {
+      prefs.touch = inputSettings.mode === 'rdp' ? 'direct' : 'mouse';
+      save();
+    }
+    syncOpModeUi();
+    syncFloatingToolbarUi();
+    input?.releaseAll?.();
+    input?.syncCursor?.();
+  };
+  const opModeLabel = (m) => (m === 'rdp' ? 'RDP' : m === 'teamviewer' ? 'TV' : 'Desktop');
+  const syncOpModeUi = () => {
+    const lbl = $('opModeLabel');
+    if (lbl) lbl.textContent = opModeLabel(inputSettings.mode);
+    const btn = $('opModeBtn');
+    if (btn) btn.dataset.mode = inputSettings.mode;
+    const capBtn = $('captureToggleBtn');
+    if (capBtn) {
+      capBtn.setAttribute('aria-pressed', String(captureActive));
+      capBtn.classList.toggle('active', captureActive);
+    }
+  };
+  const setCaptureMode = (active) => {
+    const next = Boolean(active);
+    if (next === captureActive) return;
+    captureActive = next;
+    try { window.__trNativeBridge?.setCapture?.(captureActive); } catch {}
+    if (captureActive) {
+      try { navigator.keyboard?.lock?.(['AltLeft', 'Tab', 'MetaLeft', 'MetaRight']); } catch {}
+      try { stage.requestPointerLock?.(); } catch {}
+      transfer?.showToast?.(`Capture ON (${inputSettings.releaseCaptureHotkey} to release)`, 3000);
+    } else {
+      try { navigator.keyboard?.unlock?.(); } catch {}
+      try { if (document.pointerLockElement) document.exitPointerLock?.(); } catch {}
+      input?.releaseAll?.();
+      workspace?.releaseAllInputs?.();
+    }
+    syncOpModeUi();
+  };
+  const syncFloatingToolbarUi = () => {
+    const ft = $('floatingToolbar');
+    if (!ft) return;
+    ft.hidden = !inputSettings.toolbarVisible;
+    ft.dataset.size = inputSettings.toolbarSize || 'm';
+    ft.style.opacity = String(inputSettings.toolbarOpacity ?? 0.92);
+    if (Number.isFinite(inputSettings.toolbarX) && Number.isFinite(inputSettings.toolbarY)) {
+      ft.style.left = `${inputSettings.toolbarX}px`;
+      ft.style.top = `${inputSettings.toolbarY}px`;
+      ft.style.right = 'auto';
+      ft.style.bottom = 'auto';
+    }
+    const panBtn = $('ftPanBtn');
+    if (panBtn) {
+      panBtn.setAttribute('aria-pressed', String(panToolActive));
+      panBtn.classList.toggle('active', panToolActive);
+    }
+  };
+  cursorSync.subscribe((snap) => {
+    const auth = snap.authoritative;
+    if (workspaceMode === 'all' && workspace?.enabled && auth?.insideDisplay) {
+      const mapped = workspace.mapDisplayPoint(auth.displayId, auth.x, auth.y);
+      const tc = $('touchCursor');
+      if (tc && mapped) {
+        const show = cursorSync.shouldRenderOverlayCursor({
+          operationMode: inputSettings.mode,
+          hardwarePointer: false,
+          cursorEmbedded: false,
+          hostCursor: auth,
+          isAllDisplays: true,
+        });
+        tc.hidden = !show;
+        if (show) {
+          tc.style.transform = `translate3d(${mapped.x.toFixed(1)}px,${mapped.y.toFixed(1)}px,0)`;
+        }
+      }
+      return;
+    }
+    if (auth && auth.displayId === display?.id && snap.lastEventSource === 'host') {
+      if (auth.insideDisplay && auth.visible) {
+        input?.applyHostCursor?.(auth.x, auth.y);
+      } else {
+        input?.syncCursor?.();
+      }
+    } else {
+      input?.syncCursor?.();
+    }
+  });
   const getWorkspaceMode = () => workspaceMode;
   const getWorkspaceArrangement = () => workspaceArrangement;
   const setWorkspaceArrangement = (next) => {
@@ -125,6 +227,7 @@ function startViewer() {
   };
   const setDisplay = (next) => {
     display = next;
+    cursorSync.setActiveDisplay(display?.id);
     syncCursorBaked();
     displaySwitcher?.refresh();
   };
@@ -155,9 +258,19 @@ function startViewer() {
   function streamMode(p = prefs) {
     const dataSaver = Boolean(p?.dataSaver);
     const tiers = availableFps();
+    if (dataSaver) {
+      return { fps: 30, maxBitrateMbps: 3 };
+    }
+    const req = Number(p?.fpsPref) || 0;
+    let fps;
+    if (req > 0) {
+      fps = req >= 110 ? 120 : req >= 82 ? 90 : req >= 45 ? 60 : 30;
+    } else {
+      fps = tiers[tiers.length - 1] || 60;
+    }
     return {
-      fps: dataSaver ? 30 : tiers[tiers.length - 1] || 60,
-      maxBitrateMbps: dataSaver ? 3 : null,
+      fps,
+      maxBitrateMbps: null,
     };
   }
 
@@ -506,6 +619,7 @@ function startViewer() {
     const prevCodec = prefs?.codec;
     const prevHdrActive = Boolean(prefs?.hdr && display?.hdr);
     display = next;
+    cursorSync.setActiveDisplay(display?.id);
     syncCursorBaked();
     let saved = {};
     try {
@@ -640,12 +754,14 @@ function startViewer() {
     getInput: () => input,
     getTransfer: () => transfer,
     getOverlay: () => overlay,
+    getCursorSync: () => cursorSync,
   });
   overlay = initOverlay({
     getHost,
     getPrefs,
     getPanels: () => panels,
     getTransfer: () => transfer,
+    getCursorSync: () => cursorSync,
     session,
     reveal,
     load,
@@ -720,8 +836,12 @@ function startViewer() {
     getHost,
     getPrefs,
     touchViewer,
+    cursorSync,
     onStatusChange: syncZoomReadout,
-    onInputFocusDisplay: () => {},
+    onInputFocusDisplay: (id) => cursorSync.setActiveDisplay(id),
+    onCursorShape: (shape) => {
+      stage.style.cursor = shape;
+    },
   });
 
   // Client-side 25%–400% zoom toolbar controls (never modifies Windows host settings).
@@ -871,14 +991,112 @@ function startViewer() {
     stage,
     touchCursor: $('touchCursor'),
     softKeyboard: $('softKeyboard'),
-    mode: () => (prefs?.touch === 'direct' ? 'direct' : 'mouse'),
+    mode: () => (inputSettings.mode === 'rdp' ? 'direct' : 'mouse'),
     getHost,
+    getDisplay,
+    getInputSettings,
+    getCursorSync: () => cursorSync,
+    onPointerType: (pt) => {
+      if (!inputSettings.autoDetectDevice) return;
+      const next = resolveModeForPointer(pt, inputSettings.mode, true);
+      if (next !== inputSettings.mode) {
+        inputSettings = { ...inputSettings, mode: next };
+        if (prefs) prefs.touch = next === 'rdp' ? 'direct' : 'mouse';
+        syncOpModeUi();
+      }
+    },
     getSwapCtrlCmd,
     send: (data) => getCurrent()?.sendInput(data) ?? false,
     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
-    onBeforePaste: transfer.syncClipboardBeforePaste,
-    onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
+    onBeforePaste: async (...args) => {
+      if (inputSettings.clipboardPolicy !== 'bidirectional') return false;
+      return transfer.syncClipboardBeforePaste(...args);
+    },
+    onRemoteClipboardAction: () => {
+      if (inputSettings.clipboardPolicy === 'disabled') return;
+      transfer.noteRemoteClipboardAction?.();
+    },
   });
+  if ($('opModeBtn')) {
+    $('opModeBtn').onclick = () => {
+      const order = ['rdp', 'teamviewer', 'desktop'];
+      const next = order[(order.indexOf(inputSettings.mode) + 1) % order.length];
+      updateInputSettings({ mode: next });
+      transfer?.showToast?.(`Mode: ${next === 'rdp' ? 'RDP (Absolute Touch)' : next === 'teamviewer' ? 'TeamViewer (Relative Touch)' : 'Desktop Native'}`, 2200);
+      restoreStageFocus($('opModeBtn'));
+    };
+  }
+  if ($('captureToggleBtn')) {
+    $('captureToggleBtn').onclick = () => {
+      setCaptureMode(!captureActive);
+      restoreStageFocus($('captureToggleBtn'));
+    };
+  }
+  window.addEventListener('keydown', (e) => {
+    if (captureActive && matchesHotkeyEvent(e, inputSettings.releaseCaptureHotkey)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setCaptureMode(false);
+    }
+  }, { capture: true });
+  window.addEventListener('blur', () => {
+    if (captureActive) setCaptureMode(false);
+    workspace?.releaseAllInputs?.();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && captureActive) setCaptureMode(false);
+  });
+
+  // Floating quick-action toolbar (L/M/R, Scroll, Keyboard, Pan, Win, Alt+Tab, Esc, Hide, Drag).
+  const floatingToolbar = $('floatingToolbar');
+  if (floatingToolbar) {
+    for (const btn of floatingToolbar.querySelectorAll('[data-ft]')) {
+      btn.onclick = () => {
+        const act = btn.dataset.ft;
+        if (act === 'left') { input?.mouseButtonDown(0); input?.mouseButtonUp(0); }
+        else if (act === 'middle') { input?.mouseButtonDown(1); input?.mouseButtonUp(1); }
+        else if (act === 'right') { input?.mouseButtonDown(2); input?.mouseButtonUp(2); }
+        else if (act === 'scroll-up') input?.scroll(0, -120);
+        else if (act === 'scroll-down') input?.scroll(0, 120);
+        else if (act === 'keyboard') input?.openSoftKeyboard?.();
+        else if (act === 'pan') { panToolActive = !panToolActive; syncFloatingToolbarUi(); }
+        else if (act === 'win') input?.keyTap?.('MetaLeft');
+        else if (act === 'alttab') input?.keyCombo?.('AltLeft', 'Tab');
+        else if (act === 'esc') input?.keyTap?.('Escape');
+        else if (act === 'hide') updateInputSettings({ toolbarVisible: false });
+        restoreStageFocus(btn);
+      };
+    }
+    const dragHandle = $('ftDragHandle');
+    if (dragHandle) {
+      let drag = null;
+      dragHandle.addEventListener('pointerdown', (e) => {
+        const r = floatingToolbar.getBoundingClientRect();
+        drag = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top };
+        try { dragHandle.setPointerCapture?.(e.pointerId); } catch {}
+        e.preventDefault();
+      });
+      dragHandle.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const x = Math.max(4, Math.min(window.innerWidth - 60, e.clientX - drag.dx));
+        const y = Math.max(4, Math.min(window.innerHeight - 40, e.clientY - drag.dy));
+        floatingToolbar.style.left = `${x}px`;
+        floatingToolbar.style.top = `${y}px`;
+        floatingToolbar.style.right = 'auto';
+        floatingToolbar.style.bottom = 'auto';
+      });
+      const endDrag = (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const r = floatingToolbar.getBoundingClientRect();
+        drag = null;
+        updateInputSettings({ toolbarX: Math.round(r.left), toolbarY: Math.round(r.top) });
+      };
+      dragHandle.addEventListener('pointerup', endDrag);
+      dragHandle.addEventListener('pointercancel', endDrag);
+    }
+  }
+  syncOpModeUi();
+  syncFloatingToolbarUi();
   panels = installPanels({
     panel,
     toolbar,
@@ -900,6 +1118,9 @@ function startViewer() {
     enterAllDisplaysWorkspace,
     getAutoExtend,
     setAutoExtend,
+    getInputSettings,
+    updateInputSettings,
+    setCaptureMode,
     setClientZoom: (val) => {
       if (workspaceMode === 'all' && workspace?.enabled) workspace.setZoomMode('custom', val);
       else zoom?.setZoomScale?.(val);

@@ -14,10 +14,12 @@
     <link rel="modulepreload" href="/app.js" />
     <link rel="modulepreload" href="/api.js" />
     <link rel="modulepreload" href="/codec.js" />
+    <link rel="modulepreload" href="/cursor-sync.js" />
     <link rel="modulepreload" href="/display-mode.js" />
     <link rel="modulepreload" href="/display-switcher.js" />
     <link rel="modulepreload" href="/i18n.js" />
     <link rel="modulepreload" href="/input.js" />
+    <link rel="modulepreload" href="/input-modes.js" />
     <link rel="modulepreload" href="/input-sender.js" />
     <link rel="modulepreload" href="/input-soft-keyboard.js" />
     <link rel="modulepreload" href="/input-touch.js" />
@@ -226,6 +228,12 @@
           </svg>
           <span class="btnLabel" data-i18n="toolbar.sound">Sound</span>
         </button>
+        <button id="opModeBtn" type="button" title="Switch operation mode (RDP / TeamViewer / Desktop Native)" aria-label="Operation mode">
+          <span class="btnLabel" id="opModeLabel">RDP</span>
+        </button>
+        <button id="captureToggleBtn" type="button" class="desktop-only" title="Toggle keyboard/mouse capture mode" aria-pressed="false">
+          <span class="btnLabel">Capture</span>
+        </button>
         <button id="mouseButton" class="touch-only" aria-pressed="false" aria-label="Toggle mouse buttons" data-i18n-aria="toolbar.mouseAria">
           <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="2" width="8" height="12" rx="4" />
@@ -255,6 +263,20 @@
         </button>
       </nav>
       <button id="revealBar" aria-label="Show controls" title="Show controls" data-i18n-aria="toolbar.showControls" data-i18n-title="toolbar.showControls"></button>
+      <div id="floatingToolbar" class="floatingToolbar" role="toolbar" aria-label="Quick actions" hidden>
+        <button type="button" class="ftDragHandle" id="ftDragHandle" title="Drag toolbar" aria-label="Drag toolbar">⋮⋮</button>
+        <button type="button" class="ftBtn" data-ft="left" title="Left click">L</button>
+        <button type="button" class="ftBtn" data-ft="middle" title="Middle click">M</button>
+        <button type="button" class="ftBtn" data-ft="right" title="Right click">R</button>
+        <button type="button" class="ftBtn" data-ft="scroll-up" title="Scroll up">▲</button>
+        <button type="button" class="ftBtn" data-ft="scroll-down" title="Scroll down">▼</button>
+        <button type="button" class="ftBtn" data-ft="keyboard" title="Keyboard">⌨</button>
+        <button type="button" class="ftBtn" data-ft="pan" id="ftPanBtn" title="Toggle viewport pan" aria-pressed="false">✥</button>
+        <button type="button" class="ftBtn" data-ft="win" title="Send Win key">⊞</button>
+        <button type="button" class="ftBtn" data-ft="alttab" title="Send Alt+Tab">Tab</button>
+        <button type="button" class="ftBtn" data-ft="esc" title="Send Escape">Esc</button>
+        <button type="button" class="ftBtn" data-ft="hide" title="Hide toolbar">×</button>
+      </div>
       <textarea
         id="softKeyboard"
         aria-label="Remote text input"

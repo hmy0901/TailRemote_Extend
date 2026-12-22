@@ -47,6 +47,9 @@ export function installPanels({
   enterAllDisplaysWorkspace,
   getAutoExtend,
   setAutoExtend,
+  getInputSettings,
+  updateInputSettings,
+  setCaptureMode,
   setClientZoom,
   resetClientZoom,
   getSwapCtrlCmd,
@@ -523,6 +526,113 @@ export function installPanels({
           (v) => setAutoExtend(v === 'on'),
         );
       }
+      if (getInputSettings && updateInputSettings) {
+        const iset = getInputSettings();
+        segmentedField(
+          controlsBox,
+          'Input Mode',
+          [
+            ['rdp', 'RDP Touch'],
+            ['teamviewer', 'Relative'],
+            ['desktop', 'Desktop'],
+          ],
+          iset.mode,
+          (v) => updateInputSettings({ mode: v }),
+        );
+        segmentedField(
+          controlsBox,
+          'Auto-Detect Input',
+          [
+            ['on', t('panel.on')],
+            ['off', t('panel.off')],
+          ],
+          iset.autoDetectDevice ? 'on' : 'off',
+          (v) => updateInputSettings({ autoDetectDevice: v === 'on' }),
+        );
+        segmentedField(
+          controlsBox,
+          'Clipboard Sync',
+          [
+            ['bidirectional', '2-Way'],
+            ['host-to-client', 'Read-Only'],
+            ['disabled', 'Off'],
+          ],
+          iset.clipboardPolicy,
+          (v) => updateInputSettings({ clipboardPolicy: v }),
+        );
+        segmentedField(
+          controlsBox,
+          'Floating Toolbar',
+          [
+            ['on', 'Show'],
+            ['off', 'Hide'],
+          ],
+          iset.toolbarVisible ? 'on' : 'off',
+          (v) => updateInputSettings({ toolbarVisible: v === 'on' }),
+        );
+        segmentedField(
+          controlsBox,
+          'Toolbar Size',
+          [
+            ['s', 'S'],
+            ['m', 'M'],
+            ['l', 'L'],
+          ],
+          iset.toolbarSize,
+          (v) => updateInputSettings({ toolbarSize: v }),
+        );
+        segmentedField(
+          controlsBox,
+          'Relative Speed',
+          [
+            ['0.8', '0.8×'],
+            ['1.2', '1.2×'],
+            ['1.8', '1.8×'],
+            ['2.4', '2.4×'],
+          ],
+          String(iset.relativeSensitivity),
+          (v) => updateInputSettings({ relativeSensitivity: Number(v) }),
+        );
+        segmentedField(
+          controlsBox,
+          'Long Press (ms)',
+          [
+            ['300', '300'],
+            ['420', '420'],
+            ['600', '600'],
+          ],
+          String(iset.longPressMs),
+          (v) => updateInputSettings({ longPressMs: Number(v) }),
+        );
+        segmentedField(
+          controlsBox,
+          'Follow Cursor',
+          [
+            ['on', t('panel.on')],
+            ['off', t('panel.off')],
+          ],
+          iset.followCursor ? 'on' : 'off',
+          (v) => updateInputSettings({ followCursor: v === 'on' }),
+        );
+        if (setCaptureMode) {
+          const shortcutsRow = el('div', null, 'field');
+          shortcutsRow.append(el('span', 'Shortcuts'));
+          const grp = el('div', null, 'segmented');
+          for (const [label, action] of [
+            ['Win', () => input?.keyTap?.('MetaLeft')],
+            ['Alt+Tab', () => input?.keyCombo?.('AltLeft', 'Tab')],
+            ['Win+D', () => input?.keyCombo?.('MetaLeft', 'KeyD')],
+          ]) {
+            const b = el('button', label);
+            b.type = 'button';
+            b.onclick = () => { action(); closePanel(); };
+            grp.append(b);
+          }
+          shortcutsRow.append(grp);
+          controlsBox.append(shortcutsRow);
+          controlsBox.append(el('p', `Release capture hotkey: ${iset.releaseCaptureHotkey}. Note: Windows SAS (Ctrl+Alt+Del) uses Host Service API, not standard key injection.`, 'sub'));
+        }
+      }
       if (showModes) {
         modeHost = el('div', null, 'modeHost');
         controlsBox.append(modeHost);
@@ -584,6 +694,15 @@ export function installPanels({
     if (prefs[key] === value) return;
     prefs[key] = value;
     if (key === 'codec') onCodecChange?.();
+    if (key === 'fpsPref' || key === 'profile') {
+      const mode = streamMode(prefs);
+      prefs.fps = mode.fps;
+      save();
+      refreshBadges();
+      updateLiveStream({ fps: mode.fps, profile: prefs.profile || 'balanced' });
+      getCurrent()?.refreshJb?.();
+      return;
+    }
     save();
     refreshBadges();
     connect();

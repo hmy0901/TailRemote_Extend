@@ -232,6 +232,50 @@ export function unrotateNormalizedPoint(u, v, rotationDeg = 0) {
 }
 
 /**
+ * Forward rotation from raw captured stream coordinates to visually-displayed tile coordinates.
+ * Exact inverse of unrotateNormalizedPoint().
+ */
+export function rotateNormalizedPoint(x, y, rotationDeg = 0) {
+  const cx = clamp(x, 0, 1);
+  const cy = clamp(y, 0, 1);
+  switch (normalizeRotation(rotationDeg)) {
+    case 90:
+      return { u: 1 - cy, v: cx };
+    case 180:
+      return { u: 1 - cx, v: 1 - cy };
+    case 270:
+      return { u: cy, v: 1 - cx };
+    default:
+      return { u: cx, v: cy };
+  }
+}
+
+/**
+ * Forward-maps normalized [0, 1] host cursor coordinates on a specific displayId into
+ * stage-local CSS pixel coordinates (accounting for layout, rotation, zoom, pan, letterbox).
+ */
+export function displayToWorkspacePoint(displayId, normX, normY, viewport, layout, transform, options = {}) {
+  if (!viewport || !layout || !transform || !layout.tiles?.length) return null;
+  const tile = layout.tiles.find((t) => t.id === String(displayId));
+  if (!tile) return null;
+  const applyClientRotation = Boolean(options.applyClientRotation);
+  const { u, v } = applyClientRotation
+    ? rotateNormalizedPoint(normX, normY, tile.rotation)
+    : { u: clamp(normX, 0, 1), v: clamp(normY, 0, 1) };
+  const wx = tile.x + u * Math.max(0, tile.width - 1);
+  const wy = tile.y + v * Math.max(0, tile.height - 1);
+  const clientX = transform.left + wx * transform.scale;
+  const clientY = transform.top + wy * transform.scale;
+  return {
+    x: clientX - viewport.left,
+    y: clientY - viewport.top,
+    clientX,
+    clientY,
+    tile,
+  };
+}
+
+/**
  * Reverse-maps a client viewport pointer coordinate (clientX, clientY) to the exact
  * target display ID and normalized [0, 1] coordinates for that display's WebRTC session.
  *

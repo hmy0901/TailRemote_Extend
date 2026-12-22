@@ -15,6 +15,7 @@ const BIN_CLIPBOARD_FILE = 0x13;
 const BIN_SAS_RESULT = 0x14;
 const BIN_CLIPBOARD_RICH = 0x15;
 const BIN_HOST_UPDATE = 0x16;
+const BIN_CURSOR_STATE = 0x17;
 
 const HOST_UPDATE_STATES = ['idle', 'checking', 'available', 'downloading', 'verifying', 'installing', 'error'];
 const utf8Encoder = new TextEncoder();
@@ -113,6 +114,22 @@ export function decodeHostMessage(data) {
         ...(error ? { error } : {}),
         ...(notes ? { notes } : {}),
       },
+    };
+  }
+  if (op === BIN_CURSOR_STATE) {
+    if (len < 12) return null;
+    const flags = bytes[1];
+    return {
+      type: 'cursor-state',
+      visible: (flags & 0x01) !== 0,
+      insideDisplay: (flags & 0x02) !== 0,
+      embedded: (flags & 0x04) !== 0,
+      hasHotspot: (flags & 0x08) !== 0,
+      x: view.getUint16(2, true) / 65535,
+      y: view.getUint16(4, true) / 65535,
+      hotX: view.getUint16(6, true),
+      hotY: view.getUint16(8, true),
+      seq: view.getUint16(10, true),
     };
   }
   return null;

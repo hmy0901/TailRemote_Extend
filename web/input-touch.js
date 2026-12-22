@@ -19,6 +19,8 @@ export function installTouchInput({
   touchCursor,
   softKeyboard,
   mode,
+  getInputSettings = () => null,
+  getCursorSync = () => null,
   state,
   modifiers,
   pointAt,
@@ -86,9 +88,21 @@ export function installTouchInput({
     window.addEventListener('pointerdown', onHardwarePointer, { passive: true });
   }
   function renderCursor() {
-    if (!touchViewer || !touchCursor) return;
+    if (!touchCursor) return;
     const { frame, viewport } = zoom;
-    const visible = Boolean(!hardwarePointer && mode() !== 'direct' && frame && viewport);
+    const cs = getCursorSync?.();
+    const s = getInputSettings?.();
+    const opMode = s?.mode || (mode() === 'direct' ? 'rdp' : 'teamviewer');
+    const auth = cs?.getAuthoritativeCursor?.() || null;
+    const visible = cs
+      ? Boolean(frame && viewport && cs.shouldRenderOverlayCursor({
+          operationMode: opMode,
+          hardwarePointer,
+          cursorEmbedded: stage.classList.contains('cursor-embedded'),
+          hostCursor: auth,
+          isAllDisplays: stage.classList.contains('workspace-all'),
+        }))
+      : Boolean(touchViewer && !hardwarePointer && mode() !== 'direct' && frame && viewport);
     touchCursor.hidden = !visible;
     if (!visible) {
       if (mouseDock?.classList.contains('cursor-under')) mouseDock.classList.remove('cursor-under');
@@ -173,7 +187,10 @@ export function installTouchInput({
     if (!frame || !viewport) return;
     const now = performance.now();
     const dist = Math.hypot(dx, dy);
-    let g = 1;
+    const s = getInputSettings?.();
+    const sens = s && Number.isFinite(s.relativeSensitivity) ? s.relativeSensitivity : 1.0;
+    const accelScale = s && Number.isFinite(s.relativeAcceleration) ? s.relativeAcceleration : 1.0;
+    let g = sens;
     if (dist > 0) {
       const gapMs = mouseLastTs ? now - mouseLastTs : 0;
       mouseLastTs = now;
@@ -184,7 +201,8 @@ export function installTouchInput({
         const instSpeed = dist / dtMs;
         mouseVelEma = mouseVelEma > 0 ? mouseVelEma * 0.55 + instSpeed * 0.45 : instSpeed;
       }
-      g = mouseGain(frame.width, mouseVelEma);
+      const baseGain = mouseGain(frame.width, mouseVelEma);
+      g = sens * (1 + (baseGain - 1) * accelScale);
     } else {
       mouseLastTs = now;
       mouseVelEma = 0;
@@ -193,7 +211,8 @@ export function installTouchInput({
       x: clamp(state.pos.x + (dx * g) / frame.width),
       y: clamp(state.pos.y + (dy * g) / frame.height),
     };
-    if (zoom.isZoomed && (dx || dy)) {
+    const follow = s ? s.followCursor !== false : true;
+    if (follow && zoom.isZoomed && (dx || dy)) {
       const sx = frame.left + frame.width * state.pos.x;
       const sy = frame.top + frame.height * state.pos.y;
       const margin = Math.min(32, viewport.width * 0.12, viewport.height * 0.12);
@@ -530,25 +549,30 @@ export function installTouchInput({
         gesture.target = target;
         if (target) {
           state.pos = target;
+          const longPressMs = getInputSettings?.()?.longPressMs || 420;
           holdTimer = setTimeout(() => {
             if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
-            gesture.drag = true;
+            gesture.longPressed = true;
             gesture.zoomArm = false;
             clearPendingTap();
+            // RDP absolute touch: long press sends right click at touch location.
             pointer('move', 0, modifiers());
-            pointer('down', 0, modifiers());
-            try { navigator.vibrate?.(10); } catch {}
-          }, 380);
+            pointer('down', 2, modifiers());
+            pointer('up', 2, modifiers());
+            try { navigator.vibrate?.(12); } catch {}
+          }, longPressMs);
         }
       } else {
-        moveMouse(0, 0);
-        pointer('move', 0, modifiers());
+        // TeamViewer relative touch: do NOT jump cursor on initial touch; keep current state.pos.
+        const longPressMs = getInputSettings?.()?.longPressMs || 420;
         if (!state.buttons) {
           holdTimer = setTimeout(() => {
-            if (!gesture) return;
-            gesture.drag = true;
-            pointer('down', 0, modifiers());
-          }, 480);
+            if (!gesture || gesture.moved) return;
+            gesture.longPressed = true;
+            pointer('down', 2, modifiers());
+            pointer('up', 2, modifiers());
+            try { navigator.vibrate?.(12); } catch {}
+          }, longPressMs);
         }
       }
     },
@@ -651,7 +675,9 @@ export function installTouchInput({
       clearTimeout(holdTimer);
       if (event.targetTouches.length) return;
       if (gesture.drag) endDrag();
-      else if (gesture.kind === 'oneHandZoom') {
+      else if (gesture.longPressed) {
+        // Already emitted right click on long-press timer.
+      } else if (gesture.kind === 'oneHandZoom') {
         zoom.settle?.();
       } else if (gesture.kind === 'pinch' || gesture.kind === 'pan') {
         zoom.settle?.();
@@ -754,6 +780,13 @@ export function installTouchInput({
       gesture = null;
     },
     isTouchGestureActive: () => Boolean(gesture),
+    setHardwarePointer(val) {
+      const next = Boolean(val);
+      if (next !== hardwarePointer) {
+        hardwarePointer = next;
+        renderCursor();
+      }
+    },
     ...softKb,
   };
 }

@@ -106,6 +106,7 @@ export function initSession({
   getInput,
   getTransfer,
   getOverlay,
+  getCursorSync,
   overlay,
 }) {
   const ov = () => overlay || getOverlay?.();
@@ -358,6 +359,11 @@ export function initSession({
             const nextCursor = valid ? msg.cursor : 'default';
             stage.style.cursor = valid ? msg.cursor : '';
             setTouchCursorShape(nextCursor);
+            getCursorSync?.()?.setHostShape(nextCursor);
+            return;
+          }
+          if (msg.type === 'cursor-state') {
+            getCursorSync?.()?.applyHostCursorState(getDisplay()?.id, msg);
             return;
           }
           await getTransfer().handleRemoteMessage(msg);
@@ -509,8 +515,9 @@ export function initSession({
           }
         });
       };
-      const jb = createJitterBufferController(pc, () => current === session);
+      const jb = createJitterBufferController(pc, () => current === session, () => getPrefs()?.profile || 'balanced');
       session.stopJb = jb.stop;
+      session.refreshJb = jb.refresh;
       const presentationWatchdog = createPresentationWatchdog({
         video,
         isSessionActive: () => current === session && session.pc?.connectionState === 'connected',
@@ -607,6 +614,7 @@ export function initSession({
         audio: prefs.audio,
         showCursor: false,
         clientId: getClientId(),
+        profile: prefs.profile || 'balanced',
       };
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;

@@ -1,7 +1,7 @@
 import { api, getClientId } from './api.js';
-import { codecName, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
+import { codecName, createJitterBufferController, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
 import { resolveOfferMaxSize } from './display-mode.js';
-import { inputSender } from './input-sender.js';
+import { decodeHostMessage, inputSender } from './input-sender.js';
 import {
   MAX_ZOOM_SCALE,
   MIN_ZOOM_SCALE,
@@ -9,6 +9,7 @@ import {
   clientPointToWorkspaceDisplay,
   computeViewportTransform,
   computeWorkspaceLayout,
+  displayToWorkspacePoint,
   resolveSharedBandwidthPlan,
 } from './workspace-layout.js';
 
@@ -26,8 +27,10 @@ export function createMultiDisplayWorkspace({
   getHost,
   getPrefs,
   touchViewer,
+  cursorSync,
   onStatusChange,
   onInputFocusDisplay,
+  onCursorShape,
 }) {
   const streams = new Map(); // displayId -> StreamEntry
   let activeDisplays = [];
@@ -121,6 +124,11 @@ export function createMultiDisplayWorkspace({
     channel.binaryType = 'arraybuffer';
     const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
     const sendInput = inputSender(channel, mouseChannel);
+    const jb = createJitterBufferController(
+      pc,
+      () => enabled && streams.get(display.id) === entry,
+      () => getPrefs()?.profile || 'balanced',
+    );
 
     const entry = {
       displayId: display.id,
@@ -129,6 +137,8 @@ export function createMultiDisplayWorkspace({
       channel,
       mouseChannel,
       sendInput,
+      stopJb: jb.stop,
+      refreshJb: jb.refresh,
       sendRaw: (text) => {
         if (channel.readyState !== 'open') return false;
         channel.send(text);
@@ -141,13 +151,28 @@ export function createMultiDisplayWorkspace({
       paused: false,
       stream: new MediaStream(),
     };
+    channel.onmessage = ({ data }) => {
+      if (streams.get(display.id) !== entry) return;
+      if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) return;
+      const msg = decodeHostMessage(data);
+      if (!msg) return;
+      if (msg.type === 'cursor-state') {
+        cursorSync?.applyHostCursorState(display.id, msg);
+      } else if (msg.type === 'cursor-shape' && typeof msg.cursor === 'string') {
+        cursorSync?.setHostShape(msg.cursor);
+        onCursorShape?.(msg.cursor, display.id);
+      } else if (msg.type === 'cursor-embedded') {
+        entry.tileEl.classList.toggle('cursor-embedded', Boolean(msg.embedded));
+      }
+    };
     streams.set(display.id, entry);
     applyLayoutToDom();
 
-    pc.ontrack = ({ track }) => {
+    pc.ontrack = ({ track, receiver }) => {
       if (streams.get(display.id) !== entry) return;
       entry.stream.addTrack(track);
       if (track.kind === 'video') {
+        jb.setReceiver(receiver);
         videoEl.srcObject = entry.stream;
         videoEl.play().catch(() => {
           videoEl.muted = true;
@@ -158,6 +183,11 @@ export function createMultiDisplayWorkspace({
 
     pc.onconnectionstatechange = () => {
       if (streams.get(display.id) !== entry) return;
+      if (pc.connectionState === 'connected') {
+        jb.start();
+      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        jb.stop();
+      }
       if (pc.connectionState === 'failed') {
         // Auto-recover individual display stream without disturbing sibling streams
         setTimeout(() => {
@@ -180,7 +210,8 @@ export function createMultiDisplayWorkspace({
         pixelWidth: Math.max(2, Math.floor(Math.round(display.pixelWidth || display.width || 1920) / 2) * 2),
         pixelHeight: Math.max(2, Math.floor(Math.round(display.pixelHeight || display.height || 1080) / 2) * 2),
       };
-      const targetFps = prefs.dataSaver ? 30 : Math.min(Number(prefs.fps) || 60, 60);
+      const rawFps = Number(prefs.fps) || 60;
+      const targetFps = prefs.dataSaver ? 30 : Math.min(120, Math.max(30, rawFps));
       const autoHEVC = prefs.codec === 'auto' &&
         await supportsEfficientHEVC(host.codecs, localCodecs, streamGeometry, targetFps);
       const preferred = codecName(prefs.codec === 'auto' ? (autoHEVC ? 'H265' : 'H264') : prefs.codec);
@@ -203,6 +234,7 @@ export function createMultiDisplayWorkspace({
         showCursor: false,
         clientId: getClientId(),
         multiDevice: true,
+        profile: prefs.profile || 'balanced',
       };
       if (perStreamMbps) req.maxBitrateMbps = perStreamMbps;
       if (prefs.codec !== 'auto') req.codec = prefs.codec;
@@ -232,6 +264,7 @@ export function createMultiDisplayWorkspace({
     if (streams.get(entry.displayId) === entry) {
       streams.delete(entry.displayId);
     }
+    entry.stopJb?.();
     entry.sendInput?.cancelPending?.();
     entry.sendRaw?.('release-inputs');
     try { entry.pc.close(); } catch {}
@@ -451,6 +484,29 @@ export function createMultiDisplayWorkspace({
   });
   window.addEventListener('online', recoverOnForeground);
 
+  function mapDisplayPoint(displayId, normX, normY) {
+    if (!enabled || !transform) return null;
+    return displayToWorkspacePoint(displayId, normX, normY, getViewport(), layout, transform);
+  }
+
+  function applyStreamSettings({ fps, profile } = {}) {
+    for (const entry of streams.values()) {
+      if (entry.paused || !entry.id) continue;
+      const body = {};
+      if (fps) body.fps = fps;
+      if (profile) body.profile = profile;
+      if (Object.keys(body).length) {
+        void api('/api/sessions/' + encodeURIComponent(entry.id) + '/stream', 'POST', body).catch(() => {});
+      }
+      entry.refreshJb?.();
+    }
+  }
+
+  function getActiveSession() {
+    const id = activeFocusDisplayId || audioOwnerId;
+    return (id && streams.get(id)) || [...streams.values()][0] || null;
+  }
+
   return {
     get enabled() { return enabled; },
     get arrangement() { return arrangement; },
@@ -468,6 +524,9 @@ export function createMultiDisplayWorkspace({
     stepZoom,
     panBy,
     mapClientPoint,
+    mapDisplayPoint,
+    applyStreamSettings,
+    getActiveSession,
     routePointerEvent,
     routeKeyOrTextEvent,
     releaseAllInputs,

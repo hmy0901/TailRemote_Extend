@@ -176,6 +176,7 @@ export function initOverlay({
   getTransfer,
   session,
   getCurrent = () => session?.current,
+  getCursorSync = () => null,
   getConnStates = () => session?.getConnStates?.() || { ice: 'none', conn: 'none' },
   getRtcStats = () => session?.getRtcStats?.() ?? null,
   refreshRtcStats = () => session?.snapshotRtcStats?.(),
@@ -430,6 +431,7 @@ export function initOverlay({
         hudPrev = { session: curSession, now, bytes, recv, lost, dropped };
         const fps = Number.isFinite(videoIn.framesPerSecond) ? Math.round(videoIn.framesPerSecond) : null;
         const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
+        if (rtt !== null) getCursorSync?.()?.setRttMs(rtt);
         const barState =
           (rtt !== null && rtt >= 260) || lossPct >= 4
             ? 'err'
@@ -468,7 +470,7 @@ export function initOverlay({
         const parts = [
           codec?.mimeType ? codec.mimeType.split('/')[1]?.toUpperCase() : null,
           fps !== null ? fps + ' fps' : null,
-          rtt !== null ? rtt + ' ms' : null,
+          rtt !== null ? 'RTT ' + rtt + ' ms' : null,
           relayLabel,
           mbps !== null ? mbps.toFixed(1) + ' Mbps' : null,
           lossPct >= 0.1 ? t('hud.loss', { pct: lossPct.toFixed(1) }) : t('hud.loss', { pct: '0' }),
