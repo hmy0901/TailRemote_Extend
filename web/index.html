@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#09090b" />
     <meta name="apple-itunes-app" content="app-id=6843180609" />
-    <title>TailRemote</title>
+    <title>TailRemote_Extend</title>
     <link rel="manifest" href="/viewer.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
@@ -22,6 +22,7 @@
     <link rel="modulepreload" href="/input-soft-keyboard.js" />
     <link rel="modulepreload" href="/input-touch.js" />
     <link rel="modulepreload" href="/mobile-ui.js" />
+    <link rel="modulepreload" href="/multi-session.js" />
     <link rel="modulepreload" href="/overlay.js" />
     <link rel="modulepreload" href="/panel-stream.js" />
     <link rel="modulepreload" href="/panels.js" />
@@ -30,6 +31,7 @@
     <link rel="modulepreload" href="/transfer.js" />
     <link rel="modulepreload" href="/transfer-clipboard.js" />
     <link rel="modulepreload" href="/transfer-queue.js" />
+    <link rel="modulepreload" href="/workspace-layout.js" />
     <link rel="modulepreload" href="/zoom.js" />
     <script>
       if (location.search.includes('token=')) {
@@ -48,6 +50,7 @@
     <main id="viewer" class="booting">
       <div id="stage" tabindex="0" aria-label="Remote desktop" data-i18n-aria="stage.aria">
         <div id="desktopExtent" aria-hidden="true" hidden></div>
+        <div id="workspaceCanvas" aria-label="Multi-display workspace" hidden></div>
         <video id="screen" autoplay muted playsinline></video>
         <div id="touchCursor" aria-hidden="true" hidden>
           <svg viewBox="0 0 24 24" width="24" height="24">
@@ -137,7 +140,7 @@
         <div class="connectionCard">
           <div class="connectionBrand">
             <img src="/icon.svg" alt="" width="24" height="24" />
-            <span>TailRemote</span>
+            <span>TailRemote_Extend</span>
           </div>
           <div class="connectionBadge" aria-hidden="true">
             <div class="spinner"></div>
@@ -191,12 +194,18 @@
         <div id="displaySwitcher" hidden>
           <span class="divider" aria-hidden="true"></span>
           <div id="displaySwitcherItems" role="group" aria-label="Displays" data-i18n-aria="panel.displays"></div>
+          <button type="button" id="workspaceAllBtn" class="disp-item disp-all" hidden title="All displays workspace" aria-label="All displays workspace" aria-pressed="false">All</button>
           <button type="button" id="displayMoreButton" class="disp-more" aria-haspopup="dialog" aria-expanded="false" aria-label="Display &amp; resolution" data-i18n-aria="toolbar.displayTitle" title="Display &amp; resolution" data-i18n-title="toolbar.displayTitle">
             <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4.25 6.25 8 10l3.75-3.75" />
             </svg>
           </button>
           <span class="divider" aria-hidden="true"></span>
+        </div>
+        <div id="zoomControls" class="zoomControls" role="group" aria-label="Viewer zoom (client-side)">
+          <button type="button" id="zoomOutBtn" class="zoomBtn" title="Zoom out (25%–400%)" aria-label="Zoom out">−</button>
+          <button type="button" id="zoomLevelBtn" class="zoomLevelBtn" title="Reset zoom (Fit / 1:1)" aria-label="Reset zoom">Fit</button>
+          <button type="button" id="zoomInBtn" class="zoomBtn" title="Zoom in (25%–400%)" aria-label="Zoom in">+</button>
         </div>
         <button id="qualityButton" aria-haspopup="dialog" aria-expanded="false">
           <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

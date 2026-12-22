@@ -6,6 +6,7 @@ const BIN_KEY_DOWN = 0x05;
 const BIN_KEY_UP = 0x06;
 const BIN_TEXT = 0x07;
 const BIN_MAGNIFY = 0x08;
+const BIN_BUTTON_UP_NO_WARP = 0x09;
 
 const BIN_CURSOR_EMBEDDED = 0x10;
 const BIN_CURSOR_SHAPE = 0x11;
@@ -565,6 +566,18 @@ export function inputSender(channel, mouseChannel) {
       view.setUint16(5, hasPos ? toU16(event.y) : 0, true);
       view.setFloat32(7, Number.isFinite(event.amount) ? event.amount : 0, true);
       channel.send(buf);
+    } else if (event.type === 'button-up-no-warp') {
+      flushMoveReliable();
+      flushWheel(true);
+      const buf = new ArrayBuffer(3);
+      const view = new DataView(buf);
+      view.setUint8(0, BIN_BUTTON_UP_NO_WARP);
+      view.setUint8(1, (event.modifiers || 0) & 0xff);
+      view.setUint8(2, (event.button || 0) & 0xff);
+      channel.send(buf);
+    } else if (event.type === 'release-inputs') {
+      cancelPending();
+      channel.send('release-inputs');
     } else if (event.type === 'text' && typeof event.text === 'string' && event.text.length > 0) {
       flushMoveReliable();
       flushWheel(true);

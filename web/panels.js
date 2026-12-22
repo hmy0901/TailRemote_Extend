@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, getClientId } from './api.js';
 import { displayModeControls, getDisplayModeVersion, resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { localizeError, t } from './i18n.js';
 import { el, formatNetworkPath, renderStreamPanel, segmentedField } from './panel-stream.js';
@@ -41,6 +41,14 @@ export function installPanels({
   getDisplay,
   setDisplay,
   getPrefs,
+  getWorkspaceMode,
+  getWorkspaceArrangement,
+  setWorkspaceArrangement,
+  enterAllDisplaysWorkspace,
+  getAutoExtend,
+  setAutoExtend,
+  setClientZoom,
+  resetClientZoom,
   getSwapCtrlCmd,
   setSwapCtrlCmd,
   getCurrent,
@@ -238,7 +246,7 @@ export function installPanels({
             remove.disabled = true;
             const removalGeneration = getSelectionGeneration();
             try {
-              await api('/api/displays/' + encodeURIComponent(d.id), 'DELETE');
+              await api('/api/displays/' + encodeURIComponent(d.id) + '?clientId=' + encodeURIComponent(getClientId()), 'DELETE');
               if (!isSelectionCurrent(removalGeneration)) return;
               closePanel();
               if (getDisplay()?.id === d.id) {
@@ -272,7 +280,9 @@ export function installPanels({
         nodes.push(row);
       }
 
-      if (hostData.virtualDisplays !== false && !(hostData.displays || []).some((d) => d.isVirtual)) {
+      const maxVirt = Number(hostData?.extendCapabilities?.maxVirtualDisplays) || 4;
+      const currentVirtCount = (hostData.displays || []).filter((d) => d.isVirtual).length;
+      if (hostData.virtualDisplays !== false && currentVirtCount < maxVirt) {
         const add = el('button', t('panel.addVirtualRow'), 'addVirtualRow');
         add.type = 'button';
         add.title = t('panel.addVirtualTitle');
@@ -291,9 +301,14 @@ export function installPanels({
                 }, 1000)
               : null;
           try {
-            const created = await api('/api/displays', 'POST', viewerMatchTarget(hostData.platform, { virtual: true }));
+            const created = await api('/api/displays', 'POST', {
+              ...viewerMatchTarget(hostData.platform, { virtual: true }),
+              clientId: getClientId(),
+              ensureExtended: true,
+              keepOnDisconnect: true,
+            });
             if (!isSelectionCurrent(creationGeneration)) return;
-            await selectDisplay(created, true, creationGeneration);
+            await selectDisplay(created, true, creationGeneration, false);
           } catch (error) {
             if (!isSelectionCurrent(creationGeneration)) return;
             if (showToast) showToast(error.message, 5000);
@@ -306,6 +321,16 @@ export function installPanels({
           }
         };
         nodes.push(add);
+      }
+      if ((hostData.displays || []).length >= 2 && enterAllDisplaysWorkspace) {
+        const allBtn = el('button', `All Displays Workspace (${hostData.displays.length})`, 'addVirtualRow');
+        allBtn.type = 'button';
+        allBtn.classList.toggle('active', getWorkspaceMode?.() === 'all');
+        allBtn.onclick = () => {
+          closePanel();
+          void enterAllDisplaysWorkspace();
+        };
+        nodes.push(allBtn);
       }
       listBox.replaceChildren(...nodes);
     };
@@ -375,11 +400,52 @@ export function installPanels({
           zoom.viewMode,
           (mode) => {
             const prefs = getPrefs();
-            if (!prefs || (prefs.view === mode && zoom.viewMode === mode)) return;
+            if (!prefs) return;
             prefs.view = mode;
             save();
             zoom.setViewMode(mode);
           },
+        );
+      }
+      if (setClientZoom) {
+        segmentedField(
+          controlsBox,
+          'Viewer Zoom',
+          [
+            ['0.5', '50%'],
+            ['1', '100%'],
+            ['1.5', '150%'],
+            ['2', '200%'],
+            ['4', '400%'],
+          ],
+          String(zoom?.zoomScale ?? 1),
+          (val) => setClientZoom(Number(val)),
+        );
+      }
+      if (setWorkspaceArrangement && (hostSnapshot.displays || []).length >= 2) {
+        segmentedField(
+          controlsBox,
+          'Workspace Layout',
+          [
+            ['horizontal', 'Side-by-Side'],
+            ['vertical', 'Stacked'],
+            ['actual', 'Windows'],
+            ['custom', 'Custom'],
+          ],
+          getWorkspaceArrangement?.() || 'horizontal',
+          (arr) => setWorkspaceArrangement(arr),
+        );
+      }
+      if (hostSnapshot.platform === 'windows' && setAutoExtend) {
+        segmentedField(
+          controlsBox,
+          'Auto-Extend',
+          [
+            ['off', t('panel.off')],
+            ['on', t('panel.on')],
+          ],
+          getAutoExtend?.() ? 'on' : 'off',
+          (v) => setAutoExtend(v === 'on'),
         );
       }
       if (showModes) {
@@ -387,6 +453,14 @@ export function installPanels({
         controlsBox.append(modeHost);
         renderModeControls(hostSnapshot);
       }
+      const sourceUrl = hostSnapshot.sourceUrl || 'https://github.com/hmy0901/TailRemote_Extend';
+      const srcWrap = el('div', null, 'sourceFooterWrap');
+      const srcLink = el('a', 'TailRemote_Extend Source (AGPL-3.0)', 'sourceFooterLink');
+      srcLink.href = sourceUrl;
+      srcLink.target = '_blank';
+      srcLink.rel = 'noopener noreferrer';
+      srcWrap.append(srcLink);
+      controlsBox.append(srcWrap);
     }
     const generation = getSelectionGeneration();
     const listSignature = (h) =>

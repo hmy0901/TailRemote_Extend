@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, getClientId } from './api.js';
 import { setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
@@ -7,6 +7,7 @@ import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
+import { createMultiDisplayWorkspace } from './multi-session.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
@@ -64,12 +65,58 @@ function startViewer() {
   $('viewer').hidden = false;
   $('viewer').classList.remove('booting');
   const stage = $('stage');
+  const workspaceCanvas = $('workspaceCanvas');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay;
+  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay, workspace;
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
+  let workspaceMode = 'single'; // 'single' | 'all'
+  let workspaceArrangement = 'horizontal';
+  let autoExtendOnConnect = true;
+  try {
+    const savedArr = localStorage.getItem('tailremote_extend.arrangement');
+    if (['horizontal', 'vertical', 'actual', 'custom'].includes(savedArr)) workspaceArrangement = savedArr;
+    const savedAutoExt = localStorage.getItem('tailremote_extend.autoExtend');
+    if (savedAutoExt === '0') autoExtendOnConnect = false;
+  } catch {}
+  const getAutoExtend = () => autoExtendOnConnect;
+  const setAutoExtend = (enabled) => {
+    autoExtendOnConnect = Boolean(enabled);
+    try { localStorage.setItem('tailremote_extend.autoExtend', autoExtendOnConnect ? '1' : '0'); } catch {}
+  };
+  const getWorkspaceMode = () => workspaceMode;
+  const getWorkspaceArrangement = () => workspaceArrangement;
+  const setWorkspaceArrangement = (next) => {
+    if (!['horizontal', 'vertical', 'actual', 'custom'].includes(next)) return;
+    workspaceArrangement = next;
+    try { localStorage.setItem('tailremote_extend.arrangement', next); } catch {}
+    workspace?.setArrangement(next);
+  };
+  const syncZoomReadout = () => {
+    const btn = $('zoomLevelBtn');
+    if (!btn) return;
+    if (workspaceMode === 'all' && workspace?.enabled) {
+      const st = workspace.viewState;
+      const tr = workspace.transform;
+      btn.textContent = st.mode === 'fit' ? 'Fit' : st.mode === 'actual' ? '1:1' : `${tr?.zoomPct ?? Math.round(st.zoom * 100)}%`;
+      return;
+    }
+    if (!touchViewer && zoom) {
+      btn.textContent = zoom.viewMode === 'fit' ? 'Fit' : zoom.viewMode === 'actual' ? '1:1' : `${zoom.zoomPct}%`;
+    } else if (touchViewer && zoom) {
+      btn.textContent = zoom.scale <= 1.01 ? 'Fit' : `${Math.round(zoom.scale * 100)}%`;
+    }
+  };
+  const syncWorkspaceAllButton = () => {
+    const btn = $('workspaceAllBtn');
+    if (!btn) return;
+    const count = host?.displays?.length || 0;
+    btn.hidden = count < 2;
+    btn.classList.toggle('active', workspaceMode === 'all');
+    btn.setAttribute('aria-pressed', String(workspaceMode === 'all'));
+  };
 
   const getHost = () => host;
   const getDisplay = () => display;
@@ -188,6 +235,7 @@ function startViewer() {
     prefs.audio = enable;
     save();
     video.muted = !enable;
+    workspace?.setAudioMuted?.(!enable);
     refreshSound();
     if (!enable) {
       restoreStageFocus($('sound'));
@@ -335,10 +383,52 @@ function startViewer() {
         location.pathname.split('/')[1] === 'display'
           ? decodeURIComponent(location.pathname.split('/')[2] || '')
           : null;
+      // Auto-extend on initial Windows connection when enabled and VDD is installed.
+      if (
+        !routeID &&
+        autoExtendOnConnect &&
+        host.platform === 'windows' &&
+        host.virtualDisplays !== false &&
+        host.virtualDisplayDriverInstalled &&
+        !host.virtualDisplayDriverDisabled
+      ) {
+        const myClientId = getClientId();
+        let existingVirt = (host.displays || []).find(
+          (d) => d.isVirtual && (d.ownerClientId === myClientId || d.ownedByTailRemoteExtend),
+        );
+        if (!existingVirt) {
+          try {
+            const primaryDisp = (host.displays || []).find((d) => d.primary) || host.displays?.[0];
+            const extW = Math.max(1280, Math.min(3840, primaryDisp?.pixelWidth || 1920));
+            const extH = Math.max(720, Math.min(2160, primaryDisp?.pixelHeight || 1080));
+            const created = await api('/api/displays', 'POST', {
+              clientId: myClientId,
+              ensureExtended: true,
+              keepOnDisconnect: true,
+              width: extW,
+              height: extH,
+              hiDPI: false,
+            });
+            if (!isSelectionCurrent(generation)) return;
+            const refreshedStatus = await api('/api/status');
+            if (!isSelectionCurrent(generation)) return;
+            host = refreshedStatus;
+            existingVirt = (host.displays || []).find((d) => d.id === created.id) || created;
+          } catch {
+            // Gracefully fall back to existing display without blocking connection.
+          }
+        }
+        if (existingVirt) {
+          syncWorkspaceAllButton();
+          await selectDisplay(existingVirt, false, generation, false);
+          return;
+        }
+      }
       const id = routeID ?? localStorage.getItem('tailremote.lastDisplay');
       let next = host.displays.find((d) => d.id === id);
       const fellBackFromRoute = Boolean(routeID && !next);
       next ??= host.displays.find((d) => d.primary) || host.displays[0];
+      syncWorkspaceAllButton();
       if (!host.screenRecording && host.platform === 'macos')
         throw new Error(t('conn.needScreenPerm'));
       if (!next) {
@@ -349,7 +439,7 @@ function startViewer() {
       if (fellBackFromRoute) {
         history.replaceState(null, '', '/display/' + encodeURIComponent(next.id));
       }
-      await selectDisplay(next, false, generation);
+      await selectDisplay(next, false, generation, false);
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;
       if (error.status === 401 || error.authRequired) {
@@ -362,11 +452,42 @@ function startViewer() {
     }
   }
 
-  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
+  async function enterAllDisplaysWorkspace() {
+    if (!host?.displays || host.displays.length < 2) return;
+    beginSelection();
+    input?.releaseAll?.();
+    getCurrent()?.sendRaw?.('release-inputs');
+    session.stopSession();
+    workspaceMode = 'all';
+    video.hidden = true;
+    if (workspaceCanvas) workspaceCanvas.hidden = false;
+    stage.classList.add('workspace-all');
+    syncWorkspaceAllButton();
+    setLabel('displayButton', `All (${host.displays.length})`);
+    document.title = `${host.name} · All Displays · TailRemote_Extend`;
+    $('connection').hidden = true;
+    await workspace.enable(host.displays, { arrangement: workspaceArrangement });
+    workspace.setAudioMuted(!prefs?.audio);
+    syncZoomReadout();
+    stage.focus({ preventScroll: true });
+  }
+
+  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = false) {
     if (!isSelectionCurrent(generation)) return;
+    if (workspaceMode === 'all') {
+      workspace?.releaseAllInputs?.();
+      workspace?.disable({ deleteRemote: true });
+      workspaceMode = 'single';
+      video.hidden = false;
+      stage.classList.remove('workspace-all');
+      syncWorkspaceAllButton();
+    }
+    input?.releaseAll?.();
+    getCurrent()?.sendRaw?.('release-inputs');
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
-    if (next.isVirtual && matchViewer && !phoneViewer) {
+    // Never mutate Windows display resolution/DPI/refresh rate on display switch or zoom.
+    if (next.isVirtual && matchViewer && !phoneViewer && host.platform !== 'windows') {
       const isWin = host.platform === 'windows';
       const target = viewerMatchTarget(host.platform, { virtual: true });
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;
@@ -408,9 +529,11 @@ function startViewer() {
     else if (location.pathname !== path) history.replaceState(null, '', path);
     document.title =
       host.displays.length > 1
-        ? host.name + ' · ' + display.name + ' · TailRemote'
-        : host.name + ' · TailRemote';
+        ? host.name + ' · ' + display.name + ' · TailRemote_Extend'
+        : host.name + ' · TailRemote_Extend';
     if (!touchViewer) zoom.setViewMode(prefs.view);
+    syncZoomReadout();
+    syncWorkspaceAllButton();
     setLabel('displayButton', display.name);
     $('displayButton').title = t('toolbar.displayTitle');
     displaySwitcher?.refresh();
@@ -558,8 +681,13 @@ function startViewer() {
     button.disabled = true;
     const generation = beginSelection();
     try {
-      const created = await api('/api/displays', 'POST', viewerMatchTarget(host?.platform, { virtual: true }));
-      await selectDisplay(created, true, generation);
+      const created = await api('/api/displays', 'POST', {
+        ...viewerMatchTarget(host?.platform, { virtual: true }),
+        clientId: getClientId(),
+        ensureExtended: true,
+        keepOnDisconnect: true,
+      });
+      await selectDisplay(created, true, generation, false);
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;
       if (error.code === 'vdd-not-installed') overlay.showConnection(error.message, true);
@@ -585,6 +713,150 @@ function startViewer() {
   const zoom = touchViewer ? createZoom(stage, video) : createDesktopView(stage, video, $('desktopExtent'), () => (
     display && display.width > 0 ? display.pixelWidth / display.width : 1
   ));
+  if (zoom) zoom.onChange = syncZoomReadout;
+  workspace = createMultiDisplayWorkspace({
+    stage,
+    canvas: workspaceCanvas,
+    getHost,
+    getPrefs,
+    touchViewer,
+    onStatusChange: syncZoomReadout,
+    onInputFocusDisplay: () => {},
+  });
+
+  // Client-side 25%–400% zoom toolbar controls (never modifies Windows host settings).
+  const stepClientZoom = (delta) => {
+    if (workspaceMode === 'all' && workspace?.enabled) {
+      workspace.stepZoom(delta);
+    } else if (!touchViewer && zoom?.stepZoom) {
+      zoom.stepZoom(delta);
+    } else if (touchViewer && zoom?.frame) {
+      const center = { x: zoom.viewport.left + zoom.viewport.width / 2, y: zoom.viewport.top + zoom.viewport.height / 2 };
+      zoom.zoomAt(Math.max(1, Math.min(4, zoom.scale + delta)), center);
+    }
+    syncZoomReadout();
+    restoreStageFocus($('zoomControls'));
+  };
+  const resetClientZoom = () => {
+    if (workspaceMode === 'all' && workspace?.enabled) {
+      const nextMode = workspace.viewState.mode === 'fit' ? 'actual' : 'fit';
+      workspace.setZoomMode(nextMode);
+    } else if (!touchViewer && zoom) {
+      const nextMode = zoom.viewMode === 'fit' ? 'actual' : 'fit';
+      if (prefs) { prefs.view = nextMode; save(); }
+      zoom.setViewMode(nextMode);
+    } else if (touchViewer && zoom?.viewport) {
+      const center = { x: zoom.viewport.left + zoom.viewport.width / 2, y: zoom.viewport.top + zoom.viewport.height / 2 };
+      zoom.zoomAt(1, center);
+    }
+    syncZoomReadout();
+    restoreStageFocus($('zoomLevelBtn'));
+  };
+  if ($('zoomOutBtn')) $('zoomOutBtn').onclick = () => stepClientZoom(-0.25);
+  if ($('zoomInBtn')) $('zoomInBtn').onclick = () => stepClientZoom(0.25);
+  if ($('zoomLevelBtn')) $('zoomLevelBtn').onclick = resetClientZoom;
+  if ($('workspaceAllBtn')) {
+    $('workspaceAllBtn').onclick = () => {
+      if (workspaceMode === 'all') {
+        const fallback = host?.displays?.find((d) => d.primary) || host?.displays?.[0];
+        if (fallback) selectDisplay(fallback, true);
+      } else {
+        void enterAllDisplaysWorkspace();
+      }
+    };
+  }
+
+  // Route multi-display workspace pointer/wheel/pan/keyboard events cleanly when workspaceMode === 'all'.
+  let wsPanActive = false;
+  let wsPanLastX = 0;
+  let wsPanLastY = 0;
+  stage.addEventListener('mousedown', (event) => {
+    if (workspaceMode !== 'all' || !workspace?.enabled) return;
+    if (event.button === 1 && event.altKey) {
+      wsPanActive = true;
+      wsPanLastX = event.clientX;
+      wsPanLastY = event.clientY;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    stage.focus({ preventScroll: true });
+    workspace.routePointerEvent('down', event.clientX, event.clientY, {
+      button: event.button,
+      buttons: event.buttons,
+      modifiers: (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0),
+    });
+  }, { capture: true });
+  window.addEventListener('mousemove', (event) => {
+    if (workspaceMode !== 'all' || !workspace?.enabled) return;
+    if (wsPanActive) {
+      workspace.panBy(event.clientX - wsPanLastX, event.clientY - wsPanLastY);
+      wsPanLastX = event.clientX;
+      wsPanLastY = event.clientY;
+      return;
+    }
+    if (!event.buttons && !stage.contains(event.target)) return;
+    workspace.routePointerEvent('move', event.clientX, event.clientY, {
+      button: 0,
+      buttons: event.buttons,
+      modifiers: (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0),
+    });
+  }, { capture: true });
+  window.addEventListener('mouseup', (event) => {
+    if (workspaceMode !== 'all' || !workspace?.enabled) return;
+    if (wsPanActive) {
+      wsPanActive = false;
+      return;
+    }
+    workspace.routePointerEvent('up', event.clientX, event.clientY, {
+      button: event.button,
+      buttons: event.buttons,
+      modifiers: (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0),
+    });
+  }, { capture: true });
+  stage.addEventListener('wheel', (event) => {
+    if (workspaceMode !== 'all' || !workspace?.enabled) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.ctrlKey && event.altKey) {
+      stepClientZoom(event.deltaY < 0 ? 0.15 : -0.15);
+      return;
+    }
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+    workspace.routePointerEvent('wheel', event.clientX, event.clientY, {
+      dx: event.deltaX * unit,
+      dy: event.deltaY * unit,
+      modifiers: (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0),
+    });
+  }, { capture: true, passive: false });
+  stage.addEventListener('keydown', (event) => {
+    if (workspaceMode !== 'all' || !workspace?.enabled) return;
+    if (!event.code || event.code === 'Unidentified') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    workspace.routeKeyOrTextEvent({
+      type: 'key',
+      action: 'down',
+      code: event.code,
+      repeat: Boolean(event.repeat),
+      modifiers: (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0),
+    });
+  }, { capture: true });
+  stage.addEventListener('keyup', (event) => {
+    if (workspaceMode !== 'all' || !workspace?.enabled) return;
+    if (!event.code || event.code === 'Unidentified') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    workspace.routeKeyOrTextEvent({
+      type: 'key',
+      action: 'up',
+      code: event.code,
+      repeat: false,
+      modifiers: (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0),
+    });
+  }, { capture: true });
   transfer = installTransfer({
     stage,
     zoom,
@@ -617,10 +889,23 @@ function startViewer() {
     setHost: (next) => {
       host = next;
       displaySwitcher?.refresh();
+      syncWorkspaceAllButton();
     },
     getDisplay,
     setDisplay,
     getPrefs,
+    getWorkspaceMode,
+    getWorkspaceArrangement,
+    setWorkspaceArrangement,
+    enterAllDisplaysWorkspace,
+    getAutoExtend,
+    setAutoExtend,
+    setClientZoom: (val) => {
+      if (workspaceMode === 'all' && workspace?.enabled) workspace.setZoomMode('custom', val);
+      else zoom?.setZoomScale?.(val);
+      syncZoomReadout();
+    },
+    resetClientZoom,
     getSwapCtrlCmd,
     setSwapCtrlCmd,
     getCurrent,
@@ -672,6 +957,7 @@ function startViewer() {
   window.addEventListener('popstate', load);
   window.addEventListener('pagehide', () => {
     beginSelection();
+    workspace?.disable({ pageExit: true });
     session.retireOnPageHide();
   });
   window.addEventListener('pageshow', (event) => {

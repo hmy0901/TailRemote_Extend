@@ -550,10 +550,12 @@ export function createZoom(stage, video) {
 
 export function createDesktopView(stage, video, extent, getHostScale) {
   let viewMode = 'fit';
+  let customZoom = 1.0; // 0.25 .. 4.0 (25% .. 400%), strictly client-side
   let viewport = { left: 0, top: 0, width: 0, height: 0 };
   let imageWidth = 0, imageHeight = 0, imageLeft = 0, imageTop = 0;
   let cachedFrame = null, cachedScrollLeft = 0, cachedScrollTop = 0;
   let appliedW = -1, appliedH = -1, appliedL = -1, appliedT = -1;
+  let onZoomChange = null;
   stage.classList.add('desktopView');
   extent.hidden = false;
 
@@ -617,9 +619,15 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       applyLayout(0, 0, 0, 0);
       return;
     }
-    const scale = viewMode === 'actual'
-      ? Math.max(1, Math.round(dpr / currentHostScale())) / dpr
-      : Math.min(width / videoWidth, height / videoHeight);
+    const fitScale = Math.min(width / videoWidth, height / videoHeight);
+    let scale;
+    if (viewMode === 'actual') {
+      scale = Math.max(1, Math.round(dpr / currentHostScale())) / dpr;
+    } else if (viewMode === 'custom') {
+      scale = fitScale * Math.max(0.25, Math.min(4.0, customZoom));
+    } else {
+      scale = fitScale;
+    }
     imageWidth = videoWidth * scale;
     imageHeight = videoHeight * scale;
     imageLeft = snapCenter(width, imageWidth, dpr);
@@ -633,6 +641,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       height: imageHeight,
     };
     applyLayout(imageWidth, imageHeight, imageLeft, imageTop);
+    onZoomChange?.();
   }
 
   new ResizeObserver(measure).observe(stage);
@@ -645,7 +654,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     get viewport() { return viewport; },
     get frame() {
       if (!imageWidth || !imageHeight) return null;
-      if (viewMode !== 'actual') return cachedFrame;
+      if (viewMode === 'fit') return cachedFrame;
       const sl = stage.scrollLeft || 0;
       const st = stage.scrollTop || 0;
       if (sl !== cachedScrollLeft || st !== cachedScrollTop) {
@@ -661,9 +670,28 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       return cachedFrame;
     },
     get viewMode() { return viewMode; },
+    get zoomScale() { return viewMode === 'fit' ? 1.0 : customZoom; },
+    get zoomPct() { return Math.round((viewMode === 'fit' ? 1.0 : customZoom) * 100); },
+    set onChange(fn) { onZoomChange = fn; },
+    setZoomScale(nextScale) {
+      const clamped = Math.max(0.25, Math.min(4.0, Number(nextScale) || 1.0));
+      customZoom = clamped;
+      viewMode = 'custom';
+      stage.classList.add('actualPixels');
+      measure();
+    },
+    stepZoom(delta) {
+      const base = viewMode === 'fit' ? 1.0 : customZoom;
+      const clamped = Math.max(0.25, Math.min(4.0, Number((base + delta).toFixed(2))));
+      customZoom = clamped;
+      viewMode = 'custom';
+      stage.classList.add('actualPixels');
+      measure();
+    },
     setViewMode(next) {
       viewMode = next;
-      stage.classList.toggle('actualPixels', next === 'actual');
+      if (next === 'fit') customZoom = 1.0;
+      stage.classList.toggle('actualPixels', next === 'actual' || next === 'custom');
       stage.scrollTo(0, 0);
       measure();
     },

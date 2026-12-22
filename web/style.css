@@ -2036,6 +2036,71 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden]):not(.dock-hidden)) #transfe
 #viewer.booting #connectionTitle {
   visibility: hidden;
 }
+#workspaceCanvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+.wsTile {
+  position: absolute;
+  overflow: hidden;
+  background: #000;
+}
+.wsVideo {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: fill;
+}
+.wsTileBadge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(9, 9, 11, 0.72);
+  color: rgba(244, 244, 245, 0.85);
+  font-size: 11px;
+  font-weight: 550;
+  pointer-events: none;
+}
+.zoomControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+.zoomBtn,
+.zoomLevelBtn {
+  min-width: 26px;
+  height: 28px;
+  padding: 0 6px !important;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.disp-all {
+  padding: 0 8px !important;
+  font-size: 12px;
+  font-weight: 560;
+}
+.sourceFooterWrap {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+}
+.sourceFooterLink {
+  color: var(--faint);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+.sourceFooterLink:hover {
+  color: #f4f4f5;
+  text-decoration: underline;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
