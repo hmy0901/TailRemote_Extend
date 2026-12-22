@@ -6,7 +6,9 @@
 - **License**: GNU Affero General Public License v3.0 (AGPL-3.0) — preserved with full original history & third-party notices
 - **Upstream Baseline Commit**: `f35f2523b973c085f096e1505306072e11428e99` (`Update README installer sizes for v2.4.0`, matches upstream `main` HEAD)
 - **Branches**: `main` and `develop` (synced, full history preserved, never force-pushed)
-- **Published Pre-release**: `v0.1.0-beta.1` (`https://github.com/hmy0901/TailRemote_Extend/releases/tag/v0.1.0-beta.1`, tag commit `bd87cd1618a21d652669d5b5cefc22f1f14d70d5`, `isPrerelease: true`)
+- **Published Pre-releases**:
+  - `v0.1.0-beta.1` (`https://github.com/hmy0901/TailRemote_Extend/releases/tag/v0.1.0-beta.1`, tag commit `bd87cd1618a21d652669d5b5cefc22f1f14d70d5`, `isPrerelease: true`, untouched)
+  - `v0.1.0-beta.2` (`https://github.com/hmy0901/TailRemote_Extend/releases/tag/v0.1.0-beta.2`, tag commit `be1875b6b44aff1c002b9fd02c249cc2526e5b5f`, `isPrerelease: true`)
 - **Release Signing Keys (stored outside repo)**:
   - ECDSA P-256 Manifest Signing Public Key SPKI SHA-256: `3090fe464fdf5e014660a2833c3b3137f13376f23f1ad083ea1ee00fc6d5ce87`
   - Android Release Keystore Cert SHA-256: `56:13:EF:7C:13:6F:86:CA:62:D7:A2:5C:5D:D3:8D:62:0A:A8:86:BA:A5:E0:FB:15:0E:AF:4C:E1:68:DB:17:4B`
@@ -40,9 +42,26 @@
     - `TailRemote_Extend-0.1.0-beta.1-android-release.apk` (674,563 B) — `44fe6f4f4498e18c3c1acd15b4f7643b4d2b0780d34ce0550c03a0ef4c328104`
     - `update-manifest.json` (4,873 B) — `8c11cdc61b1d1cd3d9a96b4a8bc4f763a7bdadc5e2253e98a6c94ff1027fcd5c` (+ `.sig`)
     - `SHA256SUMS.txt` (436 B) (+ `.sig`) & `TEST_REPORT.md` (7,839 B)
+- [x] **Stage 8 — `v0.1.0-beta.2`: Cursor Sync, 15 FPS Root-Cause Fixes, Input Modes & Native Windows Viewer** (`162ca72`, `607a517`, `7a6469b`, `4105d2d`, `15a7779`, `be1875b`)
+  - Implemented video-FPS-independent cursor sync (`shared/CursorProtocol.h`, opcode `0x17`, Windows cursor thread ~120 Hz moving / 20 ms idle / 2 s heartbeat, `web/cursor-sync.js`, zero double-cursor rules, multi-display/rotation/zoom mapping).
+  - Fixed 15 FPS / 28ms root causes (`shared/PerformancePolicy.h`, dynamic GDI interval, half-interval pacing guard, MttVDD 60 Hz request, VBV/QualityVsSpeed/stale-frame drop cap, jitter buffer target for low-RTT LAN/tailnet links, multi-stream tile jitter buffer & uncapped FPS, Android `hardwareAccelerated="true"` / `LAYER_TYPE_HARDWARE` / 120 Hz `preferredDisplayModeId`, full Diagnostics HUD & panel distinguishing RTT from E2E).
+  - Implemented RDP absolute touch, TeamViewer relative touch, and Desktop Native Mode (`web/input-modes.js`), pointerType auto-detection, bidirectional `#mouseButton`/`#opModeBtn` sync, Direct long-press drag, capture mode with customizable release hotkey (`Ctrl+Alt+Pause`), clipboard privacy policy, and customizable floating action toolbar.
+  - Added lightweight Win32 + C++20 + system WebView2 Windows Native Viewer (`windows/viewer/`, zero Electron/Flutter, Tailscale/LAN HTTPS allowlist, favorites/history, `F11` fullscreen, `WH_KEYBOARD_LL` foreground-gated capture hook, shared ECDSA P-256 updater policy).
+  - Bumped Android to `0.1.0-beta.2` / `versionCode=10002` with identical package ID (`com.hmy0901.tailremote.extend`) and permanent signing certificate for in-place `beta.1 -> beta.2` updates.
+  - All automated checks green:
+    - Local Debian: `minify-web.py --check` (26 JS PASS), `node --test tests/*.test.mjs` (67/67 PASS), portable C++20 tests (`test_vdd_ownership` 41, `test_updater_extend` 38, `test_cursor_protocol` 40, `test_perf_profile` 34, `test_viewer_config` 27), `extract-changelog.py 0.1.0-beta.2`, Android Gradle `testDebugUnitTest`/`lintDebug`/`assembleRelease`.
+    - GitHub Actions: `Build Android (APK)` (`51053768926`), `CI Checks` (`51055598557`, incl. headless Chromium `web_smoke.py`, Linux amd64/arm64/Arch, macOS), `Build Windows (x64)` (`51055598660`), `Release TailRemote_Extend` (`51056349939`).
+  - Published Pre-release `v0.1.0-beta.2` (`isPrerelease: true`, `isDraft: false`) with independently re-downloaded & verified checksums, ECDSA P-256 signatures (`Verified OK`), and Android v2/v3 APK signature:
+    - `TailRemote_Extend-0.1.0-beta.2-windows-x64-setup.exe` (561,152 B, vs beta.1 550,912 B) — `8ccd5708d9d0603e4b5cd9a0a5144576a85489772ba67d5dd278fc9fb73ac1a2`
+    - `TailRemote_Extend-0.1.0-beta.2-windows-x64.zip` (712,504 B, vs beta.1 699,280 B) — `b27d9d14aa79eba7f4c34152a06919c3241a5900ef9bf190777bf047e0197816`
+    - `TailRemote_Extend-0.1.0-beta.2-windows-viewer-x64.zip` (61,973 B, new) — `a5b66cc572eea253aa480921e91ea59533ea5f4ab078fea852213c7b8ee3895b`
+    - `TailRemote_Extend-0.1.0-beta.2-android-release.apk` (675,767 B, vs beta.1 674,563 B, `versionCode=10002`) — `6f02a234b5f272fe4a82710725418b691ca717d000920fd5a40c53616da81d9a`
+    - `update-manifest.json` (5,504 B) — `0bc95cb01e510f70b9546f1ec37395c9548e7d403aaf71ffe9ca307a340be523` (+ `.sig`)
+    - `SHA256SUMS.txt` (556 B) (+ `.sig`), `TEST_REPORT.md` (11,085 B), `PERFORMANCE_ANALYSIS.md` (5,667 B), `HARDWARE_TEST_GUIDE.md` (4,122 B)
 
 ## Pending Real-Hardware Verification (Before Stable v0.1.0)
-- [ ] Physical Windows 11/10 host GPU + MttVDD v26.12.3 install/attach/reuse/detach & physical display non-interference check (see `TEST_REPORT.md`).
+- [ ] Physical Windows 11/10 host GPU + MttVDD attach/reuse/detach, cursor tracking at static screen, and real 60/90/120 FPS + E2E latency benchmarking (see `HARDWARE_TEST_GUIDE.md` and `PERFORMANCE_ANALYSIS.md`).
 - [ ] Multi-display capture & 32:9 side-by-side / mixed-DPI / rotated display streaming + cross-display drag accuracy on real Windows GPU.
-- [ ] Physical Android device verification (Samsung Galaxy Tab S9 / S25 Ultra, DeX freeform resize, S Pen hover/button, hardware keyboard/mouse, external Tailscale app handoff).
-- [ ] Live end-to-end Stable/Beta auto-update upgrade & portable rollback test across `v0.1.0-beta.1` -> `v0.1.0-beta.2` on physical Windows & Android.
+- [ ] Physical Samsung Galaxy Tab S9 / Android device verification: cursor sync, RDP/TeamViewer/Desktop Native modes, floating toolbar, S Pen hover/barrel, DeX freeform resize, external keyboard/mouse, LAN vs Tailscale Direct/DERP vs WebView/browser comparison.
+- [ ] Windows Native Viewer (`TailRemoteViewer.exe`) live WebView2 runtime check, fullscreen, shortcut capture & release hotkey (`Ctrl+Alt+Pause`), clipboard privacy policy, and favorites/history.
+- [ ] Live in-place `v0.1.0-beta.1` -> `v0.1.0-beta.2` auto-update & portable rollback test on physical Windows Host/Viewer and Android (same signing cert & `versionCode=10002`).
