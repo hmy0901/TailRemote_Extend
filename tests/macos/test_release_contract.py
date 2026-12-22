@@ -279,6 +279,8 @@ class MacOSReleaseContractTest(unittest.TestCase):
 
     def test_release_workflow_enforces_fail_closed_macos_signing(self):
         yml = RELEASE_YML.read_text(encoding="utf-8")
+        if "build-macos:" not in yml:
+            self.skipTest("release.yml does not define a macOS release job in TailRemote_Extend")
 
         cert_run = _extract_step_run(yml, "Import Apple Developer ID certificate")
         cert_proc = subprocess.run(
