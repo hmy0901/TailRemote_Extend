@@ -1,4 +1,5 @@
 #include "ViewerUpdater.h"
+#include "ViewerConfig.h"
 #include "../host/json/Json.h"
 #include <windows.h>
 #include <winhttp.h>
