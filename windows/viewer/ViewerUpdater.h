@@ -2,6 +2,9 @@
 
 #include "../../shared/UpdatePolicy.h"
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace tv::viewer {
 
@@ -20,7 +23,6 @@ struct ViewerUpdateStatus {
 };
 
 #ifdef _WIN32
-#include <windows.h>
 inline std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);

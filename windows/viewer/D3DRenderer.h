@@ -5,7 +5,7 @@
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dwrite.h>
-#include <dxgi1_4.h>
+#include <dxgi1_5.h>
 #include <wrl/client.h>
 #include <string>
 #include <unordered_map>

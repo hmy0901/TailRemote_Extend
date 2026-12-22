@@ -808,11 +808,14 @@ static void parse_answer_line(tailrtc_client_t *cli, const char *line, const cha
     } else if (strncmp(line, "m=", 2) == 0) {
         *cur_section = "other";
     } else if (strncmp(line, "a=ice-ufrag:", 12) == 0 && cli->remote_ufrag[0] == '\0') {
-        snprintf(cli->remote_ufrag, sizeof(cli->remote_ufrag), "%s", line + 12);
+        snprintf(cli->remote_ufrag, sizeof(cli->remote_ufrag), "%.*s",
+                 (int)(sizeof(cli->remote_ufrag) - 1), line + 12);
     } else if (strncmp(line, "a=ice-pwd:", 10) == 0 && cli->remote_pwd[0] == '\0') {
-        snprintf(cli->remote_pwd, sizeof(cli->remote_pwd), "%s", line + 10);
+        snprintf(cli->remote_pwd, sizeof(cli->remote_pwd), "%.*s",
+                 (int)(sizeof(cli->remote_pwd) - 1), line + 10);
     } else if (strncmp(line, "a=fingerprint:sha-256 ", 22) == 0 && cli->remote_fp[0] == '\0') {
-        snprintf(cli->remote_fp, sizeof(cli->remote_fp), "%s", line + 22);
+        snprintf(cli->remote_fp, sizeof(cli->remote_fp), "%.*s",
+                 (int)(sizeof(cli->remote_fp) - 1), line + 22);
     } else if (strcmp(line, "a=setup:passive") == 0) {
         cli->remote_is_dtls_passive = 1;
     } else if (strcmp(line, "a=setup:active") == 0) {
