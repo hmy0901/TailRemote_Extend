@@ -770,6 +770,30 @@ void testMagnify() {
     CHECK(sink.events.size() == 1 && isCtrl(sink.events[0], true));
 }
 
+void testButtonUpNoWarp() {
+    RecordedSink sink;
+    Input input(RECT{-1920, 0, 0, 1080}, &RecordedSink::callback, &sink);
+    // Press left button via 0x02
+    uint8_t down[11] = {0x02, 0x00, 0x00, 0x00, 0x80, 0x00, 0x80, 1, 0, 0, 0};
+    input.receiveBinary(down, sizeof(down));
+    CHECK(sink.events.size() == 2);
+    CHECK((sink.events[0].mi.dwFlags & MOUSEEVENTF_MOVE) != 0);
+    CHECK(sink.events[1].mi.dwFlags == MOUSEEVENTF_LEFTDOWN);
+
+    // Release left button via 0x09 (cross-display drag release without cursor warp)
+    sink.clear();
+    uint8_t upNoWarp[3] = {0x09, 0x00, 0x00};
+    input.receiveBinary(upNoWarp, sizeof(upNoWarp));
+    CHECK(sink.events.size() == 1);
+    CHECK((sink.events[0].mi.dwFlags & MOUSEEVENTF_MOVE) == 0);
+    CHECK(sink.events[0].mi.dwFlags == MOUSEEVENTF_LEFTUP);
+
+    // Duplicate 0x09 when already released is a no-op
+    sink.clear();
+    input.receiveBinary(upNoWarp, sizeof(upNoWarp));
+    CHECK(sink.events.empty());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -780,6 +804,7 @@ int main(int argc, char** argv) {
     testFractionalWheelAndClose();
     testBinaryText();
     testMagnify();
+    testButtonUpNoWarp();
     if (argc > 1 && std::strcmp(argv[1], "--live") == 0) {
         testLiveSendInput();
         std::printf("PASS test_input + --live (%d checks)\n", g_checks);

@@ -155,11 +155,15 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
-    if (data[0] >= 0x01 && data[0] <= 0x08) {
+    if (data[0] >= 0x01 && data[0] <= 0x09) {
         self->input_.receiveBinary(data, len);
         return;
     }
     std::string_view msg(reinterpret_cast<const char*>(data), len);
+    if (msg == "release-inputs") {
+        self->input_.release();
+        return;
+    }
     if (msg == "request-keyframe") {
         const uint64_t now = GetTickCount64();
         uint64_t prev = self->lastKeyframeReqMs_.load(std::memory_order_relaxed);
@@ -390,16 +394,31 @@ void Session::configureStream(int fps, int cap) {
     stats->maxBitrate = cap;
 }
 
-bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err) {
+bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err,
+                           std::optional<bool> paused) {
     std::lock_guard lock(negotiation_);
     if (!rateConfigured_) {
         if (err) *err = "Stream is not ready";
         return false;
     }
     if (showCursor) stats->showCursor.store(*showCursor, std::memory_order_relaxed);
+    if (paused) {
+        const bool prev = stats->paused.exchange(*paused, std::memory_order_acq_rel);
+        if (prev && !*paused) {
+            stats->forceKeyFrame.store(true, std::memory_order_release);
+        }
+    }
     const int nextFps = fps.value_or(fps_), nextCap = cap.value_or(maxBitrate_);
     if (fps_ != nextFps || maxBitrate_ != nextCap) configureStream(nextFps, nextCap);
     return true;
+}
+
+void Session::releaseInputs() {
+    input_.release();
+}
+
+bool Session::isPaused() const {
+    return stats && stats->paused.load(std::memory_order_acquire);
 }
 
 bool Session::switchDisplay(Display display, std::optional<int> fps, std::optional<int> cap,

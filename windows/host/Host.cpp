@@ -4,6 +4,7 @@
 #include "mdns/DirectMdns.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
+#include "I18n.h"
 #include "Service.h"
 #include "SettingsStore.h"
 #include "VirtualDisplay.h"
@@ -132,6 +133,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     HostState state(options ? options->transferDirectory : std::wstring{});
     state.test = test;
     state.physicalModes = !test || testOutput;
+    if (state.physicalModes && !test) {
+        std::vector<std::string> preExistingVdd;
+        for (const auto& devW : vdd::listVirtualDisplayDeviceNames(true)) {
+            preExistingVdd.push_back(i18n::toUtf8(devW));
+        }
+        state.vddOwnership.registerPreExistingOutputs(preExistingVdd);
+    }
     state.port = options ? options->port : (test ? 17582 : 17581);
     state.localHost = "127.0.0.1:" + std::to_string(state.port);
     state.localKey = settings::generateLocalKey();

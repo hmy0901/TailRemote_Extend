@@ -4,6 +4,7 @@
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
 #include "updater/Updater.h"
+#include "VirtualDisplayOwnership.h"
 #include "TailHTTP.h"
 #include "SmallContainers.h"
 #include <atomic>
@@ -19,7 +20,14 @@
 namespace tv::host_detail {
 using Req = http::Request;
 using Res = http::Response;
-struct Active { std::string owner, hostIP, clientId; bool direct = false; std::shared_ptr<Session> session; };
+struct Active {
+    std::string owner, hostIP, clientId;
+    bool direct = false;
+    std::shared_ptr<Session> session;
+    std::string displayId;
+    bool paused = false;
+    int requestedMaxBitrate = 50000000;
+};
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
     tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> byPeer;
@@ -47,6 +55,7 @@ struct HostState {
     Rtc rtc;
     Transfer transfer;
     updater::RemoteManager updaterMgr;
+    vdd::VirtualDisplayOwnershipManager vddOwnership;
     SessionMap sessions;
     bool restorePending = false;
     std::optional<std::chrono::steady_clock::time_point> idleSince;

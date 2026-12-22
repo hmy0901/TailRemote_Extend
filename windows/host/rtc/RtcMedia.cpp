@@ -281,6 +281,7 @@ VideoPipeline::VideoPipeline(Display display,
                         return std::chrono::milliseconds(250);
                     };
 
+                    bool wasPaused = false;
                     while (!stop.stop_requested()) {
                         {
                             std::lock_guard lk(switchMutex_);
@@ -288,6 +289,16 @@ VideoPipeline::VideoPipeline(Display display,
                                 switchRequested = true;
                                 break;
                             }
+                        }
+                        if (stats->paused.load(std::memory_order_acquire)) {
+                            wasPaused = true;
+                            waitForStop(50);
+                            continue;
+                        }
+                        if (wasPaused) {
+                            wasPaused = false;
+                            stats->forceKeyFrame.store(true, std::memory_order_release);
+                            next = std::chrono::steady_clock::now();
                         }
                         const int fps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
                         const auto desiredSize = targetSizeFor(currentDisplay, fps);

@@ -45,15 +45,30 @@ bool isDriverInstalled();
 // Returns true if the given GDI display device name (e.g. L"\\\\.\\DISPLAY2") belongs to MttVDD.
 bool isVirtualOutput(const std::wstring& deviceName);
 
+// Returns all GDI display device names belonging to MttVDD (attached only by default).
+std::vector<std::wstring> listVirtualDisplayDeviceNames(bool attachedOnly = true);
+
 // Sends a command to \\.\pipe\MTTVirtualDisplayPipe (returns true if pipe responded).
 bool sendPipeCommand(const std::wstring& command, std::string* response = nullptr);
 
 // Writes C:\VirtualDisplayDriver\vdd_settings.xml with the requested monitor count and custom resolution.
 bool writeSettingsXml(int monitorCount, int customWidth, int customHeight, std::string& error, int preferredHz = 0);
 
+// Creates or attaches a new extended virtual display slot (1..4) without altering physical displays.
+// Outputs the newly attached GDI device name on success.
+bool createExtendedVirtualDisplay(int width, int height, bool hiDPI, int targetMonitorCount,
+                                  std::wstring& createdDeviceNameOut, std::string& error);
+
+// Applies an explicit mode change to a specific virtual display device name.
+bool setVirtualDisplayModeForDevice(const std::wstring& deviceName, int width, int height, bool hiDPI,
+                                    std::string& error);
+
 // Ensures virtual display exists at the requested dimensions (applying hiDPI 2x pixel dimensions when requested).
 // Requires driver to be installed first.
 bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error);
+
+// Detaches only the specified virtual display output from the desktop without affecting other displays.
+bool removeVirtualDisplayByName(const std::wstring& deviceName, std::string& error);
 
 // Removes active virtual display (sets count=0 and reloads driver).
 bool removeVirtualDisplay(std::string& error);

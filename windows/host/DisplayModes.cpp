@@ -68,12 +68,23 @@ void writeRow(MutJsonVal out, const Display& d) {
     Record rec{};
     DEVMODEW cur{};
     const bool saved = !isVirt && read(identity(d), rec) && current(d, cur) && signature(cur) == rec.applied;
+    int rotationDeg = 0;
+    switch (d.rotation) {
+        case DXGI_MODE_ROTATION_ROTATE90:  rotationDeg = 90;  break;
+        case DXGI_MODE_ROTATION_ROTATE180: rotationDeg = 180; break;
+        case DXGI_MODE_ROTATION_ROTATE270: rotationDeg = 270; break;
+        default: rotationDeg = 0; break;
+    }
     out.set("id", d.id)
        .set("name", isVirt ? std::string("Virtual Display") : d.id)
+       .set("x", static_cast<int>(d.bounds.left))
+       .set("y", static_cast<int>(d.bounds.top))
        .set("width", MulDiv(w, 96, d.dpi))
        .set("height", MulDiv(h, 96, d.dpi))
        .set("pixelWidth", w)
        .set("pixelHeight", h)
+       .set("dpi", static_cast<int>(d.dpi))
+       .set("rotation", rotationDeg)
        .set("refreshRate", d.refreshRate)
        .set("primary", d.primary)
        .set("isVirtual", isVirt)

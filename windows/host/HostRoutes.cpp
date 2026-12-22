@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "I18n.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
@@ -279,24 +280,68 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
 
         payload.set("name", deviceName())
+               .set("product", "TailRemote_Extend")
+               .set("version", updater::currentVersion())
+               .set("repoUrl", "https://github.com/hmy0901/TailRemote_Extend")
+               .set("sourceUrl", "https://github.com/hmy0901/TailRemote_Extend/tree/v" + updater::currentVersion())
                .set("platform", "windows")
                .set("deviceType", deviceType())
                .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
+        auto extendCaps = payload.addObj("extendCapabilities");
+        extendCaps.set("maxVirtualDisplays", vdd::kMaxManagedVirtualDisplays)
+                  .set("multiStream", true)
+                  .set("perDisplaySessions", true)
+                  .set("autoExtendDefault", true)
+                  .set("minZoomPct", 25)
+                  .set("maxZoomPct", 400);
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
+        if (physicalModes && !test) {
+            std::vector<std::string> attachedVdd;
+            for (const auto& d : outputs) {
+                if (vdd::isVirtualOutput(d.name)) attachedVdd.push_back(i18n::toUtf8(d.name));
+            }
+            state.vddOwnership.syncAttachedOutputs(attachedVdd);
+        }
+        int virtualCountTotal = 0;
+        for (const auto& d : outputs) {
+            if (vdd::isVirtualOutput(d.name)) ++virtualCountTotal;
+        }
+        int virtualIndex = 0;
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();
-            if (physicalModes) { modes::writeRow(row, d); continue; }
+            if (physicalModes) {
+                modes::writeRow(row, d);
+                if (vdd::isVirtualOutput(d.name)) {
+                    ++virtualIndex;
+                    if (virtualCountTotal > 1) {
+                        row.set("name", "Virtual Display " + std::to_string(virtualIndex));
+                    }
+                    const std::string devUtf8 = i18n::toUtf8(d.name);
+                    if (auto rec = state.vddOwnership.findByDeviceName(devUtf8)) {
+                        state.vddOwnership.updateDisplayId(devUtf8, d.id);
+                        row.set("ownedByTailRemoteExtend", true)
+                           .set("ownerClientId", rec->ownerClientId)
+                           .set("virtualSlot", rec->slotIndex);
+                    } else {
+                        row.set("ownedByTailRemoteExtend", false)
+                           .set("virtualExternal", state.vddOwnership.isExternal(devUtf8));
+                    }
+                }
+                continue;
+            }
             int w = d.bounds.right - d.bounds.left, h = d.bounds.bottom - d.bounds.top;
             row.set("id", d.id).set("name", d.id)
+               .set("x", static_cast<int>(d.bounds.left)).set("y", static_cast<int>(d.bounds.top))
                .set("width", MulDiv(w, 96, d.dpi)).set("height", MulDiv(h, 96, d.dpi))
                .set("pixelWidth", w).set("pixelHeight", h)
+               .set("dpi", static_cast<int>(d.dpi)).set("rotation", 0)
                .set("refreshRate", d.refreshRate).set("primary", d.primary).set("isVirtual", false)
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
@@ -542,7 +587,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             bool hiDPI = body.boolean("hiDPI", false);
             if (isVirt) {
                 std::string vErr;
-                ok = vdd::setVirtualDisplay(reqW, reqH, hiDPI, vErr);
+                ok = vdd::setVirtualDisplayModeForDevice(d->name, reqW, reqH, hiDPI, vErr);
                 if (!ok) return replyError(res, vErr.empty() ? "Could not update virtual display mode." : vErr, 422);
             } else {
                 int scale = hiDPI ? 2 : 1;
@@ -621,8 +666,20 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         int reqW = 1920, reqH = 1080;
         if (!dim("width", 1920, reqW) || !dim("height", 1080, reqH))
             return replyError(res, "Invalid display dimensions", 400);
-        bool hiDPI = body.boolean("hiDPI", false);
+        const bool hiDPI = body.boolean("hiDPI", false);
+        const bool explicitMode = body.boolean("explicitMode", false);
+        const bool keepOnDisconnect = body.boolean("keepOnDisconnect", true);
+        const std::string reqClientId = body["clientId"].isString() ? body.str("clientId") : std::string{};
+
         std::unique_lock modeLock(state.displayModeMutex);
+        auto collectAttachedVddUtf8 = []() {
+            std::vector<std::string> attached;
+            for (const auto& devW : vdd::listVirtualDisplayDeviceNames(true)) {
+                attached.push_back(i18n::toUtf8(devW));
+            }
+            return attached;
+        };
+
         if (!vdd::isDriverInstalled()) {
             if (vdd::isProcessElevated()) {
                 int pxW = std::clamp(reqW * (hiDPI ? 2 : 1), 640, 5120) & ~1;
@@ -641,48 +698,141 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 }
                 auto list = available();
                 auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
-                if (d != list.end() &&
-                    (d->bounds.right - d->bounds.left) == pxW &&
-                    (d->bounds.bottom - d->bounds.top) == pxH) {
+                if (d != list.end()) {
+                    const uint64_t nowMs = GetTickCount64();
+                    state.vddOwnership.commitOwned({
+                        i18n::toUtf8(d->name), d->id, reqClientId, 0, reqW, reqH, keepOnDisconnect, nowMs, nowMs
+                    });
                     auto outDoc = MutJsonDoc::object();
                     modes::writeRow(outDoc.root(), *d);
+                    outDoc.root().set("created", true).set("reused", false).set("ownedByTailRemoteExtend", true)
+                                 .set("ownerClientId", reqClientId);
                     modeLock.unlock();
                     return reply(res, outDoc);
                 }
             } else {
                 auto outDoc = MutJsonDoc::object();
-                outDoc.root().set("error", "Virtual Display Driver is not installed. Click Add Virtual Display in the TailRemote panel on Windows to install it in one click.")
+                outDoc.root().set("error", "Virtual Display Driver is not installed. Click Add Virtual Display in the TailRemote_Extend panel on Windows to install it in one click.")
                              .set("code", "vdd-not-installed");
                 return reply(res, outDoc, 412);
             }
         }
+
+        const auto attachedBefore = collectAttachedVddUtf8();
+        state.vddOwnership.syncAttachedOutputs(attachedBefore);
+        const uint64_t nowMs = GetTickCount64();
+        const auto claim = state.vddOwnership.planClaim(reqClientId, attachedBefore, nowMs);
+        if (!claim.ok) {
+            auto outDoc = MutJsonDoc::object();
+            outDoc.root().set("error", claim.error).set("code", claim.errorCode);
+            return reply(res, outDoc, 409);
+        }
+
+        if (claim.reused) {
+            const std::wstring existingDevW = i18n::toWide(claim.existingDeviceName);
+            if (explicitMode) {
+                std::string modeErr;
+                vdd::setVirtualDisplayModeForDevice(existingDevW, reqW, reqH, hiDPI, modeErr);
+            }
+            auto list = available();
+            auto d = std::find_if(list.begin(), list.end(), [&](const auto& item) {
+                return _wcsicmp(item.name.c_str(), existingDevW.c_str()) == 0;
+            });
+            if (d != list.end()) {
+                state.vddOwnership.updateDisplayId(claim.existingDeviceName, d->id);
+                auto outDoc = MutJsonDoc::object();
+                modes::writeRow(outDoc.root(), *d);
+                outDoc.root().set("created", false).set("reused", true)
+                             .set("ownedByTailRemoteExtend", true)
+                             .set("ownerClientId", reqClientId)
+                             .set("virtualSlot", claim.slotIndex);
+                modeLock.unlock();
+                return reply(res, outDoc);
+            }
+        }
+
+        std::wstring createdDevW;
         std::string err;
-        if (!vdd::setVirtualDisplay(reqW, reqH, hiDPI, err)) {
+        if (!vdd::createExtendedVirtualDisplay(reqW, reqH, hiDPI, claim.targetMonitorCount, createdDevW, err)) {
             return replyError(res, err.empty() ? "Could not create virtual display." : err, 500);
         }
         auto list = available();
-        auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
+        auto d = std::find_if(list.begin(), list.end(), [&](const auto& item) {
+            return !createdDevW.empty()
+                ? (_wcsicmp(item.name.c_str(), createdDevW.c_str()) == 0)
+                : vdd::isVirtualOutput(item.name);
+        });
         if (d == list.end()) return replyError(res, "The virtual display is unavailable.", 500);
+        const std::string createdUtf8 = i18n::toUtf8(d->name);
+        state.vddOwnership.commitOwned({
+            createdUtf8, d->id, reqClientId, claim.slotIndex, reqW, reqH, keepOnDisconnect, nowMs, nowMs
+        });
         auto outDoc = MutJsonDoc::object();
         modes::writeRow(outDoc.root(), *d);
+        outDoc.root().set("created", true).set("reused", false)
+                     .set("ownedByTailRemoteExtend", true)
+                     .set("ownerClientId", reqClientId)
+                     .set("virtualSlot", claim.slotIndex);
         modeLock.unlock();
         reply(res, outDoc);
     });
-    srv.Delete("/api/displays/{id}", [&](const Req& r, Res& res) {
+    srv.Delete("/api/displays/{id}", [&, isDirect](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Virtual displays unavailable", 404);
         const std::string reqId = r.segment;
+        const bool hostLocal = !isDirect && local(r);
+        std::string reqClientId = r.get_param_value("clientId");
+        if (reqClientId.empty() && !r.body.empty()) {
+            auto bodyDoc = parseBody(r.body);
+            if (bodyDoc && bodyDoc.root().isObject() && bodyDoc.root()["clientId"].isString()) {
+                reqClientId = bodyDoc.root().str("clientId");
+            }
+        }
         std::vector<std::shared_ptr<Session>> ended;
         {
             std::unique_lock modeLock(state.displayModeMutex);
+            std::vector<std::string> attachedNow;
+            for (const auto& devW : vdd::listVirtualDisplayDeviceNames(true)) {
+                attachedNow.push_back(i18n::toUtf8(devW));
+            }
+            state.vddOwnership.syncAttachedOutputs(attachedNow);
+
             auto list = available();
-            auto d = (reqId == "virtual")
-                ? std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); })
-                : std::find_if(list.begin(), list.end(), [&](const auto& item){ return item.id == reqId && vdd::isVirtualOutput(item.name); });
+            auto d = list.end();
+            if (reqId == "virtual") {
+                if (!reqClientId.empty()) {
+                    if (auto ownedRec = state.vddOwnership.findByOwner(reqClientId)) {
+                        const std::wstring targetW = i18n::toWide(ownedRec->deviceName);
+                        d = std::find_if(list.begin(), list.end(), [&](const auto& item) {
+                            return _wcsicmp(item.name.c_str(), targetW.c_str()) == 0;
+                        });
+                    }
+                }
+                if (d == list.end()) {
+                    d = std::find_if(list.begin(), list.end(), [&](const auto& item) {
+                        return vdd::isVirtualOutput(item.name) &&
+                               !state.vddOwnership.isExternal(i18n::toUtf8(item.name));
+                    });
+                }
+            } else {
+                d = std::find_if(list.begin(), list.end(), [&](const auto& item){
+                    return item.id == reqId && vdd::isVirtualOutput(item.name);
+                });
+            }
             if (d == list.end()) return replyError(res, "Virtual display not found.", 404);
+
+            const std::string devUtf8 = i18n::toUtf8(d->name);
+            const auto auth = state.vddOwnership.authorizeRemoval(devUtf8, reqClientId, hostLocal);
+            if (!auth.allowed) {
+                auto errDoc = MutJsonDoc::object();
+                errDoc.root().set("error", auth.error).set("code", auth.errorCode);
+                return reply(res, errDoc, 403);
+            }
+
             const std::string removedId = d->id;
             std::string err;
-            if (!vdd::removeVirtualDisplay(err))
+            if (!vdd::removeVirtualDisplayByName(d->name, err))
                 return replyError(res, err.empty() ? "Could not remove virtual display." : err, 500);
+            state.vddOwnership.forgetOwned(devUtf8);
             {
                 std::lock_guard lock(mutex);
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
@@ -695,7 +845,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 }
             }
         }
-        for (const auto& s : ended) s->displayChanged();
+        for (const auto& s : ended) {
+            s->releaseInputs();
+            s->displayChanged();
+        }
         replyEmpty(res);
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);

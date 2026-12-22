@@ -28,19 +28,16 @@ std::wstring toLowerWide(std::wstring s) {
     return s;
 }
 
-std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
-    DISPLAY_DEVICEW dd{};
-    dd.cb = sizeof(dd);
-    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
-        if (attachedOnly && !(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
-        std::wstring str = toLowerWide(dd.DeviceString);
-        std::wstring id = toLowerWide(dd.DeviceID);
-        if (str.find(L"virtual display driver") != std::wstring::npos ||
-            id.find(L"mttvdd") != std::wstring::npos) {
-            return dd.DeviceName;
-        }
+bool containsDeviceIgnoreCase(const std::vector<std::wstring>& list, const std::wstring& name) {
+    for (const auto& item : list) {
+        if (_wcsicmp(item.c_str(), name.c_str()) == 0) return true;
     }
-    return {};
+    return false;
+}
+
+std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
+    auto list = listVirtualDisplayDeviceNames(attachedOnly);
+    return list.empty() ? std::wstring{} : list.front();
 }
 
 bool applyModeToDevice(const std::wstring& deviceName, int targetW, int targetH, DWORD preferredHz = 0);
@@ -362,6 +359,24 @@ bool isVirtualOutput(const std::wstring& deviceName) {
     return false;
 }
 
+std::vector<std::wstring> listVirtualDisplayDeviceNames(bool attachedOnly) {
+    std::vector<std::wstring> result;
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if (attachedOnly && !(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+        std::wstring str = toLowerWide(dd.DeviceString);
+        std::wstring id = toLowerWide(dd.DeviceID);
+        if (str.find(L"virtual display driver") != std::wstring::npos ||
+            id.find(L"mttvdd") != std::wstring::npos) {
+            if (!containsDeviceIgnoreCase(result, dd.DeviceName)) {
+                result.emplace_back(dd.DeviceName);
+            }
+        }
+    }
+    return result;
+}
+
 bool sendPipeCommand(const std::wstring& command, std::string* response) {
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (!WaitNamedPipeW(kPipeName, 1500)) {
@@ -465,6 +480,137 @@ bool writeSettingsXml(int monitorCount, int customWidth, int customHeight, std::
     return true;
 }
 
+bool createExtendedVirtualDisplay(int width, int height, bool hiDPI, int targetMonitorCount,
+                                  std::wstring& createdDeviceNameOut, std::string& error) {
+    createdDeviceNameOut.clear();
+    const DriverState driverState = queryDriverState();
+    if (driverState == DriverState::NotInstalled) {
+        error = "Virtual Display Driver is not installed.";
+        return false;
+    }
+    if (driverState == DriverState::Disabled) {
+        error = "Virtual display is disabled on this PC.";
+        return false;
+    }
+    int pxW = std::clamp(width * (hiDPI ? 2 : 1), 640, 5120) & ~1;
+    int pxH = std::clamp(height * (hiDPI ? 2 : 1), 480, 2880) & ~1;
+    const int desiredCount = std::clamp(targetMonitorCount, 1, 4);
+
+    const auto savedPhysical = snapshotPhysicalModes();
+    const auto beforeAttached = listVirtualDisplayDeviceNames(true);
+
+    // 1) Try attaching an already-present detached MttVDD output first (zero driver reload).
+    const auto allKnown = listVirtualDisplayDeviceNames(false);
+    for (const auto& candidate : allKnown) {
+        if (containsDeviceIgnoreCase(beforeAttached, candidate)) continue;
+        if (attachVirtualDisplay(candidate, pxW, pxH)) {
+            if (isVirtualDisplayCloned(candidate)) {
+                SetDisplayConfig(0, nullptr, 0, nullptr, SDC_TOPOLOGY_EXTEND | SDC_APPLY);
+                Sleep(250);
+            }
+            if (!isVirtualDisplayCloned(candidate)) {
+                applyModeToDevice(candidate, pxW, pxH, 60);
+            }
+            restorePhysicalModes(savedPhysical);
+            const auto afterAttached = listVirtualDisplayDeviceNames(true);
+            if (containsDeviceIgnoreCase(afterAttached, candidate)) {
+                createdDeviceNameOut = candidate;
+                return true;
+            }
+        }
+    }
+
+    // 2) Update vdd_settings.xml monitor count and reload driver to create the new virtual output.
+    const int effectiveCount = std::clamp(std::max<int>(desiredCount, static_cast<int>(beforeAttached.size()) + 1), 1, 4);
+    if (!writeSettingsXml(effectiveCount, pxW, pxH, error, 60)) {
+        restorePhysicalModes(savedPhysical);
+        return false;
+    }
+    const bool reloaded = sendPipeCommand(L"RELOAD_DRIVER");
+    const ULONGLONG start = GetTickCount64();
+    while (GetTickCount64() - start < 10000ULL) {
+        const auto afterAttached = listVirtualDisplayDeviceNames(true);
+        for (const auto& dev : afterAttached) {
+            if (!containsDeviceIgnoreCase(beforeAttached, dev)) {
+                if (isVirtualDisplayCloned(dev)) {
+                    SetDisplayConfig(0, nullptr, 0, nullptr, SDC_TOPOLOGY_EXTEND | SDC_APPLY);
+                    Sleep(250);
+                }
+                applyModeToDevice(dev, pxW, pxH, 60);
+                restorePhysicalModes(savedPhysical);
+                createdDeviceNameOut = dev;
+                return true;
+            }
+        }
+        // Check if a new detached device appeared that needs explicit CCD extend attach.
+        const auto allNow = listVirtualDisplayDeviceNames(false);
+        for (const auto& dev : allNow) {
+            if (!containsDeviceIgnoreCase(beforeAttached, dev) && !containsDeviceIgnoreCase(afterAttached, dev)) {
+                if (attachVirtualDisplay(dev, pxW, pxH)) {
+                    if (isVirtualDisplayCloned(dev)) {
+                        SetDisplayConfig(0, nullptr, 0, nullptr, SDC_TOPOLOGY_EXTEND | SDC_APPLY);
+                        Sleep(250);
+                    }
+                    applyModeToDevice(dev, pxW, pxH, 60);
+                    restorePhysicalModes(savedPhysical);
+                    createdDeviceNameOut = dev;
+                    return true;
+                }
+            }
+        }
+        Sleep(reloaded ? 250 : 300);
+    }
+
+    // Fallback: if single-slot creation already attached an output matching the requested dimensions.
+    if (beforeAttached.empty()) {
+        const auto fallbackAttached = listVirtualDisplayDeviceNames(true);
+        if (!fallbackAttached.empty()) {
+            applyModeToDevice(fallbackAttached.front(), pxW, pxH, 60);
+            restorePhysicalModes(savedPhysical);
+            createdDeviceNameOut = fallbackAttached.front();
+            return true;
+        }
+    }
+
+    restorePhysicalModes(savedPhysical);
+    error = "Could not create an extended virtual display.";
+    return false;
+}
+
+bool setVirtualDisplayModeForDevice(const std::wstring& deviceName, int width, int height, bool hiDPI,
+                                    std::string& error) {
+    if (deviceName.empty() || !isVirtualOutput(deviceName)) {
+        error = "Virtual display is not available.";
+        return false;
+    }
+    int pxW = std::clamp(width * (hiDPI ? 2 : 1), 640, 5120) & ~1;
+    int pxH = std::clamp(height * (hiDPI ? 2 : 1), 480, 2880) & ~1;
+    const auto savedPhysical = snapshotPhysicalModes();
+    const DWORD preferredHz = currentDisplayFrequency(deviceName);
+    if (applyModeToDevice(deviceName, pxW, pxH, preferredHz)) {
+        restorePhysicalModes(savedPhysical);
+        return true;
+    }
+    // Custom mode not yet in driver mode list: add to vdd_settings.xml while preserving monitor count.
+    const int curCount = std::clamp<int>(static_cast<int>(listVirtualDisplayDeviceNames(true).size()), 1, 4);
+    if (!writeSettingsXml(curCount, pxW, pxH, error, static_cast<int>(preferredHz))) {
+        restorePhysicalModes(savedPhysical);
+        return false;
+    }
+    sendPipeCommand(L"RELOAD_DRIVER");
+    const ULONGLONG start = GetTickCount64();
+    while (GetTickCount64() - start < 8000ULL) {
+        if (applyModeToDevice(deviceName, pxW, pxH, preferredHz)) {
+            restorePhysicalModes(savedPhysical);
+            return true;
+        }
+        Sleep(250);
+    }
+    restorePhysicalModes(savedPhysical);
+    error = "Could not apply the requested virtual display resolution.";
+    return false;
+}
+
 bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error) {
     const DriverState driverState = queryDriverState();
     if (driverState == DriverState::NotInstalled) {
@@ -556,6 +702,57 @@ bool detachViaDisplayConfig(const std::vector<std::wstring>& virtualDevices) {
     return SetDisplayConfig(static_cast<UINT32>(paths.size()), paths.data(),
                             static_cast<UINT32>(modes.size()), modes.data(),
                             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) == ERROR_SUCCESS;
+}
+
+bool removeVirtualDisplayByName(const std::wstring& deviceName, std::string& error) {
+    if (!isDriverInstalled()) return true;
+    if (deviceName.empty() || !isVirtualOutput(deviceName)) {
+        error = "Virtual display not found.";
+        return false;
+    }
+
+    int totalAttached = 0;
+    bool targetAttached = false;
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+        ++totalAttached;
+        if (_wcsicmp(dd.DeviceName, deviceName.c_str()) == 0) {
+            targetAttached = true;
+        }
+    }
+    if (!targetAttached) return true;
+    if (totalAttached <= 1) {
+        error = "Cannot remove the only active display.";
+        return false;
+    }
+
+    const auto savedPhysical = snapshotPhysicalModes();
+    std::vector<std::wstring> singleTarget{deviceName};
+    if (!detachViaDisplayConfig(singleTarget)) {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+        dm.dmPosition.x = 0;
+        dm.dmPosition.y = 0;
+        dm.dmPelsWidth = 0;
+        dm.dmPelsHeight = 0;
+        ChangeDisplaySettingsExW(deviceName.c_str(), &dm, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr);
+        ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
+    }
+
+    for (int i = 0; i < 20; ++i) {
+        const auto attached = listVirtualDisplayDeviceNames(true);
+        if (!containsDeviceIgnoreCase(attached, deviceName)) {
+            restorePhysicalModes(savedPhysical);
+            return true;
+        }
+        Sleep(200);
+    }
+    restorePhysicalModes(savedPhysical);
+    error = "Virtual display could not be detached from desktop.";
+    return false;
 }
 
 bool removeVirtualDisplay(std::string& error) {

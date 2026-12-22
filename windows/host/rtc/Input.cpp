@@ -335,6 +335,13 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
             static_cast<double>(amount));
         break;
     }
+    case 0x09: { // buttonUpNoWarp: type(u8=9), mods(u8), button(u8) — releases held button across displays without warping cursor
+        if (len != 3) return;
+        const uint8_t button = data[2];
+        if (button >= kMouseButtonCount) return;
+        mouseButton(button, false);
+        break;
+    }
     default:
         break;
     }

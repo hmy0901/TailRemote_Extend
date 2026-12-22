@@ -42,6 +42,7 @@ struct StreamOptions {
     std::optional<int> fps;
     std::optional<int> cap;
     std::optional<bool> showCursor;
+    std::optional<bool> paused;
 };
 bool parseStreamOptions(JsonVal body, StreamOptions& out, std::string* err = nullptr) {
     if (!body["fps"].isNull()) {
@@ -55,7 +56,44 @@ bool parseStreamOptions(JsonVal body, StreamOptions& out, std::string* err = nul
         out.cap = v;
     }
     if (body["showCursor"].isBool()) out.showCursor = body.boolean("showCursor");
+    if (body["paused"].isBool()) out.paused = body.boolean("paused");
     return true;
+}
+
+struct BitrateAdjustment {
+    std::shared_ptr<Session> session;
+    int targetCap = 0;
+};
+
+// Computes shared bandwidth budget across all unpaused sessions belonging to clientId.
+std::vector<BitrateAdjustment> computeClientBitrateRebalanceLocked(const SessionMap& sessions, const std::string& clientId) {
+    std::vector<BitrateAdjustment> plan;
+    if (clientId.empty()) return plan;
+    int activeUnpaused = 0;
+    int sharedCeiling = 50000000;
+    for (const auto& [sid, active] : sessions) {
+        if (active.clientId == clientId && !active.paused && active.session) {
+            ++activeUnpaused;
+            sharedCeiling = std::min(sharedCeiling, active.requestedMaxBitrate);
+        }
+    }
+    if (activeUnpaused <= 0) return plan;
+    const int perStreamCap = activeUnpaused == 1
+        ? sharedCeiling
+        : std::max(1500000, sharedCeiling / activeUnpaused);
+    for (const auto& [sid, active] : sessions) {
+        if (active.clientId == clientId && !active.paused && active.session) {
+            const int capped = std::min(active.requestedMaxBitrate, perStreamCap);
+            plan.push_back({active.session, capped});
+        }
+    }
+    return plan;
+}
+
+void applyBitratePlan(const std::vector<BitrateAdjustment>& plan) {
+    for (const auto& adj : plan) {
+        if (adj.session) adj.session->updateStream(std::nullopt, adj.targetCap);
+    }
 }
 bool parseFiniteDouble(const std::string& raw, double& out) {
     if (raw.empty()) return false;
@@ -201,7 +239,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
-                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session});
+                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session, displayID, false, cap});
                 idleSince.reset();
             }
         }
@@ -255,6 +293,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
         std::vector<std::shared_ptr<Session>> displaced;
+        std::vector<BitrateAdjustment> bitratePlan;
+        const bool multiDevice = offer.boolean("multiDevice", false);
         {
             std::lock_guard lock(mutex);
             if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
@@ -266,20 +306,43 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
             if (!clientId.empty()) {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
-                    if (it->first != key && it->second.clientId != clientId) {
-                        displaced.push_back(std::move(it->second.session));
-                        it = sessions.erase(it);
-                    } else {
+                    if (it->first == key) {
                         ++it;
+                        continue;
                     }
+                    const bool sameClient = (it->second.clientId == clientId);
+                    const bool sameDisplay = (it->second.displayId == displayID);
+                    if (sameClient) {
+                        // Never kick sibling display streams for the same clientId;
+                        // only replace an older stale session for the exact same display.
+                        if (sameDisplay) {
+                            displaced.push_back(std::move(it->second.session));
+                            it = sessions.erase(it);
+                            continue;
+                        }
+                    } else {
+                        // In multi-device mode, allow distinct clients targeting distinct displays
+                        // (e.g., independent virtual displays) to coexist without mutual kicking.
+                        if (sameDisplay || !multiDevice) {
+                            displaced.push_back(std::move(it->second.session));
+                            it = sessions.erase(it);
+                            continue;
+                        }
+                    }
+                    ++it;
                 }
+                bitratePlan = computeClientBitrateRebalanceLocked(sessions, clientId);
             }
         }
         if (!displaced.empty()) {
             const std::string msg = "session-replaced";
-            for (const auto& s : displaced) s->sendMessage(msg);
+            for (const auto& s : displaced) {
+                s->releaseInputs();
+                s->sendMessage(msg);
+            }
             displaced.clear();
         }
+        applyBitratePlan(bitratePlan);
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
                   .set("sdp", sdp);
@@ -289,13 +352,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::shared_ptr<Session> session;
         std::string ip;
         std::string networkPath;
+        std::string sessClientId;
         bool sessDirect = false;
+        std::vector<BitrateAdjustment> rebalancePlan;
         {
             std::lock_guard lock(mutex);
             auto i = sessions.find(r.segment);
             if (i == sessions.end() || i->second.owner != ownerOf(r)) return replyError(res, "Session closed", 404);
             session = i->second.session;
             ip = i->second.hostIP.empty() ? net.ip : i->second.hostIP;
+            sessClientId = i->second.clientId;
             sessDirect = i->second.direct;
             if (!sessDirect) {
                 networkPath = lookupPeerNetworkInfo(net.peers, i->second.owner).networkPath;
@@ -303,16 +369,31 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (r.method == "DELETE") {
                 recordSessionDiagLocked(state, session->diagnostics());
                 sessions.erase(i);
+                rebalancePlan = computeClientBitrateRebalanceLocked(sessions, sessClientId);
             }
         }
-        if (r.method == "DELETE") return replyEmpty(res);
+        if (r.method == "DELETE") {
+            session->releaseInputs();
+            applyBitratePlan(rebalancePlan);
+            return replyEmpty(res);
+        }
         if (r.method == "POST" && r.path.ends_with("/stream")) {
             const auto bodyDoc = parseBody(r.body);
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             StreamOptions opts;
             std::string parseErr;
             if (!parseStreamOptions(bodyDoc.root(), opts, &parseErr)) return replyError(res, parseErr, 400);
-            if (!session->updateStream(opts.fps, opts.cap, opts.showCursor, &parseErr)) return replyError(res, parseErr, 400);
+            if (!session->updateStream(opts.fps, opts.cap, opts.showCursor, &parseErr, opts.paused)) return replyError(res, parseErr, 400);
+            {
+                std::lock_guard lock(mutex);
+                auto it = sessions.find(r.segment);
+                if (it != sessions.end()) {
+                    if (opts.paused) it->second.paused = *opts.paused;
+                    if (opts.cap) it->second.requestedMaxBitrate = *opts.cap;
+                    rebalancePlan = computeClientBitrateRebalanceLocked(sessions, it->second.clientId);
+                }
+            }
+            applyBitratePlan(rebalancePlan);
             return replyEmpty(res);
         }
         if (r.method == "POST" && r.path.ends_with("/display")) {
@@ -332,9 +413,17 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             auto d = std::find_if(outputs.begin(), outputs.end(), [&](const auto& disp) { return disp.id == displayID; });
             if (d == outputs.end()) return replyError(res, "Display unavailable", 404);
             const Display targetDisplay = *d;
+            session->releaseInputs();
             if (!session->switchDisplay(targetDisplay, opts.fps, opts.cap, opts.showCursor)) {
                 return replyError(res, session->expired() ? "Session closed" : "Could not switch display",
                                   session->expired() ? 404 : 500);
+            }
+            {
+                std::lock_guard lock(mutex);
+                auto it = sessions.find(r.segment);
+                if (it != sessions.end()) {
+                    it->second.displayId = targetDisplay.id;
+                }
             }
             return replyEmpty(res);
         }
