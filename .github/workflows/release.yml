@@ -17,9 +17,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ESBUILD_VERSION: '0.28.2'
-
 jobs:
   meta:
     name: Resolve Release Metadata
@@ -73,6 +70,8 @@ jobs:
     name: Build & Test Windows x64 (Setup + Portable)
     needs: [meta, verify-core]
     runs-on: windows-latest
+    env:
+      ESBUILD_VERSION: '0.28.2'
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -171,7 +170,8 @@ jobs:
           if [[ -f app/build/outputs/apk/release/app-release.apk ]]; then
             cp app/build/outputs/apk/release/app-release.apk "../dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-android-release.apk"
           else
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "../dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-android-unsigned-test.apk"
+            echo "ERROR: Signed app-release.apk was not generated (check ANDROID_KEYSTORE_* secrets)." >&2
+            exit 1
           fi
 
       - name: Upload Android APK artifact
