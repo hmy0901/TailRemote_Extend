@@ -1,9 +1,10 @@
-name: Build Windows (Unsigned)
+name: Build Windows (x64)
 
 on:
   push:
     branches:
       - main
+      - develop
     paths:
       - 'windows/**'
       - 'tailrtc/**'
@@ -16,6 +17,7 @@ on:
   pull_request:
     branches:
       - main
+      - develop
     paths:
       - 'windows/**'
       - 'tailrtc/**'
@@ -39,7 +41,7 @@ concurrency:
 
 jobs:
   build-windows:
-    name: Build Windows x64
+    name: Build & Test Windows x64
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -75,20 +77,20 @@ jobs:
         id: meta
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^[vV]?(\d+\.\d+\.\d+)') {
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^[vV]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)') {
             $version = $Matches[1]
           } else {
             $cmake = Get-Content -LiteralPath 'windows/CMakeLists.txt' -Raw
             if ($cmake -match 'set\(TAILREMOTE_VERSION\s+"([^"]+)"') {
               $version = $Matches[1] -replace '^[vV]', ''
             } else {
-              $version = '1.1.0'
+              $version = '0.1.0-beta.1'
             }
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           "cache=$env:RUNNER_TEMP\TailRemoteBuild" >> $env:GITHUB_OUTPUT
 
-      - name: Build unsigned Windows x64 binaries and tests
+      - name: Build Windows x64 binaries and tests
         id: build
         shell: pwsh
         run: |
@@ -111,28 +113,16 @@ jobs:
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
 
-      - name: Package unsigned Windows x64 release artifacts
+      - name: Package Windows x64 release artifacts
         shell: pwsh
         run: |
           ./windows/release.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -SkipBuild
 
-      - name: Upload unsigned Windows x64 binaries
+      - name: Upload Windows x64 packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-x64-unsigned-binaries
+          name: windows-x64-packages
           path: |
-            ${{ steps.build.outputs.out_dir }}/TailRemote.exe
-            ${{ steps.build.outputs.out_dir }}/tailremote.com
-            ${{ steps.build.outputs.out_dir }}/TailRemote.Setup.exe
-            ${{ steps.build.outputs.out_dir }}/LICENSE
-            ${{ steps.build.outputs.out_dir }}/THIRD_PARTY_LICENSES.md
-          if-no-files-found: error
-
-      - name: Upload unsigned Windows x64 packages
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-x64-unsigned-packages
-          path: |
-            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64.zip
-            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
+            dist/TailRemote_Extend-${{ steps.meta.outputs.version }}-windows-x64.zip
+            dist/TailRemote_Extend-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error

@@ -1,7 +1,32 @@
 # Changelog
 
-All notable changes to TailRemote are documented in this file.
+All notable changes to TailRemote_Extend (forked from LewisOrton/tailremote) are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
+
+## v0.1.0-beta.1 (2026-12-22)
+
+> **Pre-release (Beta Channel) - Real-Hardware Verification Pending**: Automated Debian, Android (unit test, lint, signed release APK), and Windows x64 CI builds/tests have passed, while physical Windows GPU/MttVDD/DPI and physical Android device (Galaxy Tab S9 / S25 Ultra / DeX / S Pen) tests remain unverified on hardware. See `TEST_REPORT.md` for the full real-hardware verification checklist.
+>
+> Based on upstream [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) commit `f35f2523b973c085f096e1505306072e11428e99` (v2.4.0), licensed under **AGPL-3.0**.
+
+### Highlights
+- **Windows Extended Virtual Display Ownership & Multi-Session Host**:
+  - Automatic extended virtual display creation and reuse per `clientId` on Windows hosts with MttVDD (v26.12.3, pinned SHA-256 + Authenticode verification, no Secure Boot weakening).
+  - Explicit ownership & lifecycle tracking (`VirtualDisplayOwnership.h`): pre-existing external virtual displays and other clients' displays are protected from removal; supports 1..4 virtual displays with explicit capacity limits.
+  - Full Windows display topology exposure (`x`, `y`, `dpi`, `rotation`) in `/api/status`.
+  - Per-display independent WebRTC sessions sharing `clientId` without modifying TailRTC, with shared client bitrate budgeting, paused hidden stream capture, instant keyframe on resume, and cross-display drag button release (`0x09` + `release-inputs`).
+- **Unified Multi-Display Workspace Web Viewer**:
+  - Single-workspace hot-switching across Primary, Extended, Specific Display, and All Displays without modifying Windows resolution, DPI, refresh rate, or topology.
+  - Stitching arrangements: Side-by-Side (e.g., two 1920×1080 → exact 3840×1080 / 32:9), Vertical Stacked, Actual Windows Topology (with negative coordinates & mixed DPI), Custom offsets, mixed resolutions, and 0°/90°/180°/270° rotation support.
+  - Strictly client-side 25%–400% zoom, Fit, 1:1, pinch-zoom, and pan with exact inverse coordinate projection and cross-display dragging.
+- **Independent Stable / Beta Cryptographically Signed Auto-Updater**:
+  - Dedicated GitHub Releases source (`hmy0901/TailRemote_Extend`), disabling upstream `updates.tailremote.com` overrides.
+  - Strict SemVer 2.0.0 comparison, Stable vs Beta channel switching, downgrade prevention, HTTPS + GitHub host allowlist, detached ECDSA P-256 + SHA-256 manifest signature verification (Windows CNG & Android JCA), SHA-256 artifact verification, active-session install confirmation, and portable rollback on Windows.
+- **Android Kotlin + System WebView Companion App (`com.hmy0901.tailremote.extend`)**:
+  - Phone, tablet (Galaxy Tab S9 / S25 Ultra), landscape/portrait, Samsung DeX freeform resizing, immersive fullscreen, Keep Screen On, external Tailscale app launcher (`com.tailscale.ipn`, no embedded VPN), connection history, S Pen / external mouse / keyboard input, hardware decoder diagnostics, and in-app Stable/Beta signed updater.
+  - Hardened WebView: strict Tailscale/approved-LAN HTTPS host allowlist, strict TLS certificate validation (`onReceivedSslError` always cancels), no file/content access, origin-checked JS bridge.
+
+---
 
 ## v2.4.0 (2026-12-21)
 

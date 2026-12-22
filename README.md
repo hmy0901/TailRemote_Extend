@@ -2,37 +2,38 @@
 
 <br />
 
-<img src="docs/assets/logo.png" width="88" height="88" alt="TailRemote" />
+<img src="docs/assets/logo.png" width="88" height="88" alt="TailRemote_Extend" />
 
-# TailRemote
+# TailRemote_Extend
 
-**The fastest remote desktop. 0.5 MB native host (macOS · Windows · Linux) over Tailscale & LAN.**
+**Multi-display extended virtual desktop, unified 32:9 workspace viewer, Stable/Beta signed auto-updates, and Android Kotlin WebView companion — forked from [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote).**
 
-**[Native Apps: iPad, Android, Desktop & Steam Deck (via Steam) · Join TestFlight →](https://tailremote.com/apps)**
+> **Fork & License Notice (AGPL-3.0)**: `TailRemote_Extend` is an independent community derivative of [TailRemote](https://github.com/LewisOrton/tailremote) by Lewis Orton (branched from upstream commit `f35f2523b973c085f096e1505306072e11428e99` / v2.4.0, modified 2026-12-22). It is **not** affiliated with or endorsed by upstream TailRemote. Full source code, build scripts, Git history, [LICENSE](LICENSE) (AGPL-3.0), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) are preserved.
 
-**[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[#1 Benchmark](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac Benchmark](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Support](https://buymeacoffee.com/lewisorton)**
-
-<sub>
-<b>English</b> ·
-<a href="docs/i18n/README.zh-CN.md">简体中文</a> ·
-<a href="docs/i18n/README.zh-TW.md">繁體中文</a> ·
-<a href="docs/i18n/README.ja.md">日本語</a> ·
-<a href="docs/i18n/README.ko.md">한국어</a> ·
-<a href="docs/i18n/README.de.md">Deutsch</a> ·
-<a href="docs/i18n/README.fr.md">Français</a> ·
-<a href="docs/i18n/README.es.md">Español</a> ·
-<a href="docs/i18n/README.pt.md">Português</a>
-</sub>
-
-<br /><br />
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-dark.svg" width="900" alt="TailRemote: under-0.5 MB native macOS, Windows, and Linux (Wayland) remote desktop host streaming 120fps hardware HEVC via P2P WebRTC to any browser over Tailscale or LAN" />
-</picture>
+**[Releases & Downloads](https://github.com/hmy0901/TailRemote_Extend/releases)** &nbsp;·&nbsp; **[Architecture](ARCHITECTURE.md)** &nbsp;·&nbsp; **[Test Report & Hardware Checklist](TEST_REPORT.md)** &nbsp;·&nbsp; **[Changelog](CHANGELOG.md)** &nbsp;·&nbsp; **[Upstream TailRemote](https://github.com/LewisOrton/tailremote)**
 
 </div>
+
+## What TailRemote_Extend Adds
+
+- **Windows Extended Virtual Display Ownership & Multi-Session Host**:
+  - Automatically creates or reuses a real extended virtual display (via pinned, Authenticode-verified `VirtualDrivers/Virtual-Display-Driver` v26.12.3, MIT, without weakening Secure Boot) on Windows connection, preserving window positions across reconnects.
+  - Explicit ownership & lifecycle tracking (`1..4` virtual displays): never removes pre-existing external virtual displays or another client's display.
+  - Per-display independent WebRTC sessions sharing a single `clientId` (preserving unmodified TailRTC), shared bandwidth budgeting, hidden-stream pause + instant keyframe resume, single audio source, and cross-display dragging (`0x09` + `release-inputs`).
+- **Unified Multi-Display Workspace & 25%–400% Client Zoom**:
+  - Hot-switch Primary, Extended, Specific Display, or All Displays in one workspace — side-by-side (two 1920×1080 → exact `3840×1080` / `32:9`), stacked vertical, actual Windows topology (negative coordinates & mixed DPI), custom offsets, mixed resolutions, and 0°/90°/180°/270° rotation.
+  - Client-side `25%–400%` zoom, Fit, `1:1`, pinch-zoom, and pan without ever altering Windows resolution, DPI, refresh rate, or topology unless explicitly requested.
+- **Independent Stable / Beta Signed Auto-Updater**:
+  - Dedicated GitHub Releases source (`hmy0901/TailRemote_Extend`), disabling upstream `updates.tailremote.com`.
+  - SemVer 2.0.0 comparison, Stable vs Beta channel switching, downgrade prevention, pinned ECDSA P-256 + SHA-256 manifest signature verification (Windows CNG & Android JCA), SHA-256 artifact checks, active-stream confirmation, and safe portable rollback.
+- **Android Kotlin + System WebView App (`com.hmy0901.tailremote.extend`)**:
+  - Phone, tablet (Galaxy Tab S9 / S25 Ultra), Samsung DeX, immersive fullscreen, landscape/portrait without teardown, S Pen / external mouse / keyboard input, Keep Screen On, connection history, external Tailscale app integration (`com.tailscale.ipn`, no embedded VPN), hardened host allowlist + strict TLS, and in-app Stable/Beta signed updates.
+
+> **Beta Real-Hardware Disclaimer**: Automated unit tests, lint checks, and CI builds cover Windows x64, Web Viewer, and Android APK packaging. Physical Windows GPU/MttVDD/DPI and physical Android device (Tab S9 / S25 Ultra / DeX / S Pen) verification must be performed on real hardware — see [TEST_REPORT.md](TEST_REPORT.md) for the exact checklist.
+
+---
+
+## Upstream TailRemote Overview (Retained Heritage)
 
 <br />
 
