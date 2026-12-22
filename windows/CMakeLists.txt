@@ -1,12 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "2.0.0" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(TAILREMOTE_VERSION "0.1.0-beta.1" CACHE STRING "Release version (e.g. 0.1.0-beta.1 or v0.1.0)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
 else()
-  set(TV_NUMERIC_VERSION "2.0.0")
+  set(TV_NUMERIC_VERSION "0.1.0")
 endif()
 project(TailRemoteWindows VERSION ${TV_NUMERIC_VERSION} LANGUAGES C CXX RC)
+add_compile_definitions(TAILREMOTE_FULL_VERSION="${_tv_ver}")
 function(tv_add_version_rc target desc internal orig)
   set(TV_FILE_DESCRIPTION "${desc}")
   set(TV_INTERNAL_NAME "${internal}")
@@ -153,6 +154,7 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
 )
+target_include_directories(host PUBLIC ../shared)
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
@@ -288,8 +290,12 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_vdd_ownership PRIVATE host)
   add_test(NAME test_vdd_ownership COMMAND test_vdd_ownership)
 
+  add_executable(test_updater_extend tests/test_updater_extend.cpp)
+  target_include_directories(test_updater_extend PRIVATE ../shared)
+  add_test(NAME test_updater_extend COMMAND test_updater_extend)
+
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_peers_auth test_wgc_seh test_vdd_ownership)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_peers_auth test_wgc_seh test_vdd_ownership test_updater_extend)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

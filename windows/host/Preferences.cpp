@@ -116,6 +116,24 @@ std::string skippedUpdateVersion() {
         return v.str();
     return {};
 }
+std::string updateChannel() {
+    auto doc = settings::read();
+    if (auto v = doc["updateChannel"]; v.isString()) {
+        const auto s = v.str();
+        if (s == "beta" || s == "stable") return s;
+    }
+#ifdef TAILREMOTE_FULL_VERSION
+    std::string_view fullVer(TAILREMOTE_FULL_VERSION);
+    if (fullVer.find('-') != std::string_view::npos) return "beta";
+#endif
+    return "stable";
+}
+bool autoDownloadUpdates() {
+    auto doc = settings::read();
+    if (auto v = doc["autoDownloadUpdates"]; v.isBool())
+        return v.boolean();
+    return false;
+}
 bool saveSettings(JsonVal settings, std::string* err) {
     if (auto login = settings["launchAtLogin"]; login.isBool()) {
         if (login.boolean()) {
@@ -132,11 +150,22 @@ bool saveSettings(JsonVal settings, std::string* err) {
         markLoginItemConfigured();
     }
     auto skippedVal = settings["skippedUpdateVersion"];
-    if (skippedVal.isString()) {
+    auto channelVal = settings["updateChannel"];
+    auto autoDlVal = settings["autoDownloadUpdates"];
+    if (skippedVal.isString() || channelVal.isString() || autoDlVal.isBool()) {
         if (!settings::update([&](MutJsonVal root) {
-            auto v = skippedVal.str();
-            if (v.empty()) root.erase("skippedUpdateVersion");
-            else root.set("skippedUpdateVersion", v);
+            if (skippedVal.isString()) {
+                auto v = skippedVal.str();
+                if (v.empty()) root.erase("skippedUpdateVersion");
+                else root.set("skippedUpdateVersion", v);
+            }
+            if (channelVal.isString()) {
+                auto ch = channelVal.str();
+                if (ch == "beta" || ch == "stable") root.set("updateChannel", ch);
+            }
+            if (autoDlVal.isBool()) {
+                root.set("autoDownloadUpdates", autoDlVal.boolean());
+            }
         }, err)) {
             return false;
         }

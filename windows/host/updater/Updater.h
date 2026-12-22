@@ -5,16 +5,23 @@
 #include <string>
 #include <vector>
 
+#include "UpdatePolicy.h"
+
 namespace tv::updater {
 
-inline constexpr const wchar_t* kManifestUrl = L"https://updates.tailremote.com/latest.json";
+inline constexpr const wchar_t* kManifestUrl = policy::kReleasesApiUrlW;
 
 struct UpdateInfo {
     std::string version;
     std::string notes; // localized for requested language, fallback to English notes
+    std::string releaseUrl;
     std::vector<std::string> urls;
     std::string sha256;
+    std::string manifestRaw;
+    std::string manifestSigB64;
     bool isSetup = false;
+    bool prerelease = false;
+    bool signatureVerified = false;
 };
 
 struct CheckResult {
@@ -49,6 +56,12 @@ struct RemoteSnapshot {
     std::string current;
     std::string available;
     std::string notes;
+    std::string channel = "stable";
+    std::string releaseUrl;
+    std::string historyUrl = policy::kReleasesPageUrl;
+    bool autoDownload = false;
+    bool prerelease = false;
+    bool signatureVerified = false;
     RemotePhase phase = RemotePhase::Idle;
     double progress = 0.0;
     std::string error;
@@ -65,15 +78,20 @@ public:
     void setOnStateChanged(StateCallback cb);
     RemoteSnapshot snapshot() const;
 
+    void setChannelConfig(const std::string& channel, bool autoDownload);
+
     // Triggers a non-blocking check if not currently checking/installing.
-    void checkAsync(const std::string& resolvedLang, const std::string& skippedVersion);
+    void checkAsync(const std::string& resolvedLang, const std::string& skippedVersion,
+                    const std::string& channelOverride = {});
 
     // Triggers a non-blocking silent check if at least minIntervalMs has elapsed since the last check.
     void checkIfStale(const std::string& resolvedLang, const std::string& skippedVersion,
-                      uint64_t minIntervalMs = 30ULL * 60ULL * 1000ULL);
+                      uint64_t minIntervalMs = 30ULL * 60ULL * 1000ULL,
+                      const std::string& channelOverride = {});
 
     // Synchronously checks for updates and updates host-owned state (unless an install is in flight).
-    CheckResult checkNow(const std::string& resolvedLang, bool manual, const std::string& skippedVersion);
+    CheckResult checkNow(const std::string& resolvedLang, bool manual, const std::string& skippedVersion,
+                         const std::string& channelOverride = {});
 
     // Starts install if available (or retrying after error); idempotent if already in flight.
     // When manualRefreshLang is non-empty and no cached release exists, refreshes manually first.
@@ -123,10 +141,14 @@ bool isExecutablePayloadPath(const std::wstring& filePath);
 // Verifies WinVerifyTrust signature and publisher pinning for an update binary.
 bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentity& installedSelf);
 
-// Checks https://updates.tailremote.com/latest.json for an update.
+// Verifies detached ECDSA P-256 + SHA-256 signature against compiled-in TailRemote_Extend release public key.
+bool verifyReleaseManifestSignature(const std::string& payload, const std::string& signatureB64);
+
+// Checks GitHub Releases for hmy0901/TailRemote_Extend on the selected Stable/Beta channel.
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
-                            const std::wstring& manifestUrlOverride = L"");
+                            const std::wstring& manifestUrlOverride = L"",
+                            const std::string& channelName = "stable");
 
 // Downloads (with URL fallback), verifies SHA-256 (+ Authenticode if current binary is signed),
 // and launches either the silent setup installer or the portable --apply-update helper.

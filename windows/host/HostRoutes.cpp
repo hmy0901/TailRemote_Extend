@@ -142,7 +142,10 @@ void replyEmpty(Res& res, int status) {
     res.set_content("{}", "application/json");
 }
 void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
-    out.set("current", s.current);
+    out.set("current", s.current)
+       .set("channel", s.channel.empty() ? "stable" : s.channel)
+       .set("autoDownload", s.autoDownload)
+       .set("historyUrl", s.historyUrl.empty() ? updater::policy::kReleasesPageUrl : s.historyUrl);
     const char* stateStr = "idle";
     switch (s.phase) {
     case updater::RemotePhase::Idle:        stateStr = "idle"; break;
@@ -160,7 +163,10 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
         out.set("error", s.error);
     }
     if (s.phase != updater::RemotePhase::Idle && !s.available.empty()) {
-        out.set("available", s.available);
+        out.set("available", s.available)
+           .set("prerelease", s.prerelease)
+           .set("signatureVerified", s.signatureVerified);
+        if (!s.releaseUrl.empty()) out.set("releaseUrl", s.releaseUrl);
         if (!s.notes.empty()) out.set("notes", s.notes);
     }
 }
@@ -504,19 +510,53 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         out.root().set("ok", true).set("mac", *mac).set("via", deviceName()).set("relayed", false);
         reply(res, out);
     });
-    srv.Post("/api/update/check", [&, isDirect](const Req& r, Res& res) {
-        if (isDirect || !local(r)) return replyError(res, "Local access required.", 403);
+    srv.Post("/api/update/check", [&](const Req& r, Res& res) {
         bool manual = true;
+        std::string channel = updateChannel();
         if (!r.body.empty()) {
             auto bodyDoc = JsonDoc::parse(r.body);
-            if (bodyDoc.root().isObject()) manual = bodyDoc.root().boolean("manual", true);
+            if (bodyDoc.root().isObject()) {
+                manual = bodyDoc.root().boolean("manual", true);
+                if (bodyDoc.root()["channel"].isString()) {
+                    channel = updater::policy::channelToString(
+                        updater::policy::parseChannel(bodyDoc.root().str("channel"), updater::policy::UpdateChannel::Stable));
+                }
+            }
         }
-        auto check = updaterMgr.checkNow(resolvedLanguage(), manual, skippedUpdateVersion());
+        auto check = updaterMgr.checkNow(resolvedLanguage(), manual, skippedUpdateVersion(), channel);
         auto doc = MutJsonDoc::object();
         doc.root().set("ok", check.ok)
                   .set("updateAvailable", check.updateAvailable)
                   .set("currentVersion", check.currentVersion)
+                  .set("channel", channel)
                   .set("error", check.error);
+        writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
+        reply(res, doc);
+    });
+    srv.Post("/api/update/channel", [&](const Req& r, Res& res) {
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
+        auto body = bodyDoc.root();
+        std::string nextChannel = updateChannel();
+        bool nextAutoDl = autoDownloadUpdates();
+        if (body["channel"].isString()) {
+            nextChannel = updater::policy::channelToString(
+                updater::policy::parseChannel(body.str("channel"), updater::policy::UpdateChannel::Stable));
+        }
+        if (body["autoDownload"].isBool()) {
+            nextAutoDl = body.boolean("autoDownload");
+        }
+        auto patchDoc = MutJsonDoc::object();
+        patchDoc.root().set("updateChannel", nextChannel).set("autoDownloadUpdates", nextAutoDl);
+        auto parsedPatch = JsonDoc::parse(patchDoc.dump());
+        std::string saveErr;
+        if (!saveSettings(parsedPatch.root(), &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Could not save update channel" : saveErr, 500);
+        }
+        updaterMgr.setChannelConfig(nextChannel, nextAutoDl);
+        updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion(), nextChannel);
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true).set("channel", nextChannel).set("autoDownload", nextAutoDl);
         writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
         reply(res, doc);
     });
@@ -525,15 +565,32 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         bool relaunchPanel = false;
         unsigned long panelPid = 0;
         std::string manualLang;
-        if (hostLocal && !r.body.empty()) {
+        bool confirmInterrupt = hostLocal;
+        if (!r.body.empty()) {
             auto bodyDoc = JsonDoc::parse(r.body);
             auto body = bodyDoc.root();
             if (body.isObject()) {
-                relaunchPanel = body.boolean("relaunchPanel", false);
-                int64_t pidVal = body.i64("panelPid", 0);
-                if (pidVal > 0) panelPid = static_cast<unsigned long>(pidVal);
-                if (body.boolean("manual", false)) manualLang = resolvedLanguage();
+                if (body["confirmInterrupt"].isBool()) {
+                    confirmInterrupt = body.boolean("confirmInterrupt");
+                }
+                if (hostLocal) {
+                    relaunchPanel = body.boolean("relaunchPanel", false);
+                    int64_t pidVal = body.i64("panelPid", 0);
+                    if (pidVal > 0) panelPid = static_cast<unsigned long>(pidVal);
+                    if (body.boolean("manual", false)) manualLang = resolvedLanguage();
+                }
             }
+        }
+        bool hasActiveStreams = false;
+        {
+            std::lock_guard lock(mutex);
+            hasActiveStreams = !sessions.empty();
+        }
+        if (hasActiveStreams && !confirmInterrupt) {
+            auto doc = MutJsonDoc::object();
+            doc.root().set("code", "active-session")
+                      .set("error", "An active streaming session is running. Confirm before installing the update.");
+            return reply(res, doc, 409);
         }
         if (!updaterMgr.installAvailable(relaunchPanel, panelPid, manualLang)) {
             return replyError(res, "No update available.", 409);

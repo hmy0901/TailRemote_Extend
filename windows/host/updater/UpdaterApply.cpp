@@ -429,6 +429,59 @@ bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentit
     return isTrustedUpdatePublisher(queryAuthenticodeSigner(filePath), installedSelf);
 }
 
+bool verifyReleaseManifestSignature(const std::string& payload, const std::string& signatureB64) {
+    if (payload.empty() || signatureB64.empty()) return false;
+    auto rawSig = policy::decodeEcdsaP256SigToRaw64(signatureB64);
+    if (!rawSig) return false;
+
+    // 1) Compute SHA-256 digest of payload via Windows CNG
+    BCRYPT_ALG_HANDLE hHashAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    uint8_t digest[32]{};
+    bool hashOk = false;
+    if (BCryptOpenAlgorithmProvider(&hHashAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+        DWORD objSize = 0, cb = 0;
+        if (BCryptGetProperty(hHashAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objSize), sizeof(objSize), &cb, 0) == 0) {
+            std::vector<uint8_t> hashObj(objSize);
+            if (BCryptCreateHash(hHashAlg, &hHash, hashObj.data(), objSize, nullptr, 0, 0) == 0) {
+                if (BCryptHashData(hHash, reinterpret_cast<PUCHAR>(const_cast<char*>(payload.data())),
+                                   static_cast<ULONG>(payload.size()), 0) == 0 &&
+                    BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
+                    hashOk = true;
+                }
+                BCryptDestroyHash(hHash);
+            }
+        }
+        BCryptCloseAlgorithmProvider(hHashAlg, 0);
+    }
+    if (!hashOk) return false;
+
+    // 2) Verify ECDSA P-256 signature against pinned public key
+    BCRYPT_ALG_HANDLE hSignAlg = nullptr;
+    BCRYPT_KEY_HANDLE hPubKey = nullptr;
+    bool sigOk = false;
+    if (BCryptOpenAlgorithmProvider(&hSignAlg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) == 0) {
+        struct EccPubBlob {
+            BCRYPT_ECCKEY_BLOB header;
+            uint8_t xy[64];
+        } blob{};
+        blob.header.dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+        blob.header.cbKey = 32;
+        std::copy(policy::kReleaseSigningPubKeyXY.begin(), policy::kReleaseSigningPubKeyXY.end(), blob.xy);
+
+        if (BCryptImportKeyPair(hSignAlg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &hPubKey,
+                                reinterpret_cast<PUCHAR>(&blob), sizeof(blob), 0) == 0) {
+            NTSTATUS st = BCryptVerifySignature(
+                hPubKey, nullptr, digest, sizeof(digest),
+                rawSig->data(), static_cast<ULONG>(rawSig->size()), 0);
+            sigOk = (st == 0);
+            BCryptDestroyKey(hPubKey);
+        }
+        BCryptCloseAlgorithmProvider(hSignAlg, 0);
+    }
+    return sigOk;
+}
+
 ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
                                    bool relaunchPanel,
                                    unsigned long panelPid,
@@ -438,6 +491,16 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
     if (info.urls.empty() || !detail::isValidSha256Hex(info.sha256)) {
         res.error = "Invalid update metadata";
         return res;
+    }
+    if (!info.signatureVerified || !verifyReleaseManifestSignature(info.manifestRaw, info.manifestSigB64)) {
+        res.error = "Update signature verification failed";
+        return res;
+    }
+    for (const auto& u : info.urls) {
+        if (!policy::isApprovedReleaseAssetUrl(u)) {
+            res.error = "Update download URL is not from an approved HTTPS release host";
+            return res;
+        }
     }
 
     const auto updateDir = createUpdateStagingDir();
@@ -620,7 +683,33 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
     waitForTargetDirProcesses(targetDir, 15000);
 
     bool serviceWasRunning = stopTailRemoteServiceIfRunning();
+
+    // Safe staging backup before replacing portable installation; rolls back on copy failure.
+    const std::wstring backupDir = fs::join(targetDir, L".tailremote-update-backup-" + std::to_wstring(GetCurrentProcessId()));
+    fs::removeAll(backupDir);
+    bool backupCreated = false;
+    if (fs::createDirectories(backupDir)) {
+        backupCreated = true;
+        for (const wchar_t* name : {L"TailRemote.exe", L"tailremote.com"}) {
+            auto src = fs::join(targetDir, name);
+            if (fs::isRegularFile(src) && !fs::isReparsePoint(src)) {
+                CopyFileW(src.c_str(), fs::join(backupDir, name).c_str(), FALSE);
+            }
+        }
+        auto webSrc = fs::join(targetDir, L"Web");
+        if (fs::isDirectory(webSrc) && !fs::isReparsePoint(webSrc)) {
+            copyDirectoryWithRetry(webSrc, fs::join(backupDir, L"Web"));
+        }
+    }
+
     bool ok = copyDirectoryWithRetry(sourceDir, targetDir);
+    if (!ok && backupCreated) {
+        // Restore previous working binaries so failed updates never brick the installation.
+        copyDirectoryWithRetry(backupDir, targetDir);
+    }
+    if (backupCreated) {
+        fs::removeAll(backupDir);
+    }
     if (ok) ensureFirewallRules(fs::join(targetDir, L"TailRemote.exe"));
 
     if (serviceWasRunning) {

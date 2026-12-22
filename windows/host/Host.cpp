@@ -298,6 +298,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                constantTimeEqual(r.get_header_value(settings::kLocalKeyHeader), state.localKey);
     };
     registerTailnetAuth(server, state);
+    updaterMgr.setChannelConfig(updateChannel(), autoDownloadUpdates());
     updaterMgr.setOnStateChanged([&](const updater::RemoteSnapshot& snap) {
         if (quitting) return;
         uint8_t stateCode = 0;
@@ -473,7 +474,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
     registerCommonRoutes(server, false, state);
     registerPeersRoute(server, state, progDisc, quitting, [&] {
-        if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
+        if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion(), 30ULL * 60ULL * 1000ULL, updateChannel());
     });
     server.Post("/api/settings", [&](const Req& r,Res& res){
         if (!state.local(r) || test) return replyError(res, "Local settings required", 403);
@@ -606,7 +607,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 powerActive = hasSessions;
                 if (powerActive) {
                     transfer.syncSequence();
-                    if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
+                    if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion(), 30ULL * 60ULL * 1000ULL, updateChannel());
                 }
                 SetThreadExecutionState(powerActive
                     ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
@@ -636,7 +637,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 if (SUCCEEDED(hrCom)) CoUninitialize();
             }
             if (!test && (ticks == 50 || ticks % 108000 == 0)) {
-                updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion());
+                updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion(), updateChannel());
             }
             if (hasSessions && ticks % 2 == 0) {
                 if (auto event = transfer.pollClipboard()) {

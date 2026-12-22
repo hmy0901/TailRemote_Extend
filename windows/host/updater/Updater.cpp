@@ -1,6 +1,7 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
 #include "HttpClient.h"
+#include "I18n.h"
 #include "WinFs.h"
 #include <windows.h>
 #include "Json.h"
@@ -53,37 +54,11 @@ bool pathsEquivalent(const std::wstring& a, const std::wstring& b) {
 
 namespace {
 
-struct SemVer {
-    int major = 0, minor = 0, patch = 0;
-    std::string prerelease;
-    bool valid = false;
-};
-
-SemVer parseSemVer(std::string s) {
-    SemVer v;
-    if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
-    auto plus = s.find('+');
-    if (plus != std::string::npos) s.erase(plus);
-    auto dash = s.find('-');
-    if (dash != std::string::npos) {
-        v.prerelease = s.substr(dash + 1);
-        s.erase(dash);
-    }
-    int a = 0, b = 0, c = 0;
-    int count = std::sscanf(s.c_str(), "%d.%d.%d", &a, &b, &c);
-    if (count < 2) return v;
-    v.major = a;
-    v.minor = b;
-    v.patch = (count >= 3) ? c : 0;
-    v.valid = true;
-    return v;
-}
-
 bool httpGetToString(const std::wstring& url, std::string& body, std::string& error,
                      int connectTimeoutMs = 10000, int recvTimeoutMs = 15000) {
-    return tv::http::getString(url, body, error, L"TailRemote-Updater/1.0",
-                               L"Accept: application/json\r\nCache-Control: no-cache\r\n",
-                               2 * 1024 * 1024, connectTimeoutMs, recvTimeoutMs);
+    return tv::http::getString(url, body, error, L"TailRemote_Extend-Updater/1.0",
+                               L"Accept: application/vnd.github+json, application/json\r\nCache-Control: no-cache\r\n",
+                               4 * 1024 * 1024, connectTimeoutMs, recvTimeoutMs);
 }
 
 std::wstring regReadString(HKEY root, const wchar_t* subkey, const wchar_t* valueName) {
@@ -104,6 +79,14 @@ std::string archKeyBase() {
 } // namespace
 
 std::string currentVersion() {
+#ifdef TAILREMOTE_FULL_VERSION
+    {
+        std::string_view compiled(TAILREMOTE_FULL_VERSION);
+        if (!compiled.empty() && policy::parseSemVer(compiled).valid) {
+            return std::string(compiled);
+        }
+    }
+#endif
     auto self = detail::selfExecutablePath();
     if (!self.empty()) {
         DWORD handle = 0;
@@ -122,19 +105,11 @@ std::string currentVersion() {
             }
         }
     }
-    return "1.0.0";
+    return "0.1.0-beta.1";
 }
 
 bool isNewerVersion(const std::string& remote, const std::string& current) {
-    auto r = parseSemVer(remote);
-    auto c = parseSemVer(current);
-    if (!r.valid || !c.valid) return false;
-    if (r.major != c.major) return r.major > c.major;
-    if (r.minor != c.minor) return r.minor > c.minor;
-    if (r.patch != c.patch) return r.patch > c.patch;
-    // Stable release > prerelease for same numeric version
-    if (r.prerelease.empty() != c.prerelease.empty()) return r.prerelease.empty();
-    return r.prerelease > c.prerelease;
+    return policy::isNewerSemVer(remote, current);
 }
 
 bool isInstalledBuild() {
@@ -152,27 +127,16 @@ bool isInstalledBuild() {
 
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
-                            const std::wstring& manifestUrlOverride) {
+                            const std::wstring& manifestUrlOverride,
+                            const std::string& channelName) {
     CheckResult res;
     res.currentVersion = currentVersion();
+    const auto channel = policy::parseChannel(channelName, policy::UpdateChannel::Stable);
 
     std::string body, err;
-    const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
+    const std::wstring url = manifestUrlOverride.empty() ? std::wstring(policy::kReleasesApiUrlW) : manifestUrlOverride;
     if (!httpGetToString(url, body, err)) {
-        res.error = err;
-        return res;
-    }
-
-    auto doc = JsonDoc::parse(body);
-    auto j = doc.root();
-    if (!j.isObject()) {
-        res.error = "Invalid update manifest";
-        return res;
-    }
-
-    auto platforms = j["platforms"];
-    if (!platforms.isObject()) {
-        res.error = "Manifest missing platforms section";
+        res.error = err.empty() ? "Could not reach GitHub Releases." : err;
         return res;
     }
 
@@ -181,7 +145,97 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
         if (first == std::string::npos) return std::string{};
         return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
     };
+
+    auto doc = JsonDoc::parse(body);
+    auto root = doc.root();
+
+    std::string manifestRaw;
+    std::string manifestSigB64;
+    std::string releaseHtmlUrl = policy::kReleasesPageUrl;
+    std::string releaseBodyNotes;
+    bool releasePrerelease = false;
+
+    if (root.isArray()) {
+        std::vector<policy::ReleaseCandidate> candidates;
+        root.forEachArray([&](JsonVal item) {
+            if (!item.isObject()) return;
+            policy::ReleaseCandidate rc;
+            rc.tag = trimWS(item.str("tag_name"));
+            rc.version = rc.tag;
+            rc.notes = item.str("body");
+            rc.htmlUrl = item.str("html_url");
+            rc.draft = item.boolean("draft", false);
+            rc.prerelease = item.boolean("prerelease", false);
+            if (auto assets = item["assets"]; assets.isArray()) {
+                assets.forEachArray([&](JsonVal a) {
+                    if (!a.isObject()) return;
+                    const std::string name = a.str("name");
+                    const std::string dl = a.str("browser_download_url");
+                    if (!policy::isApprovedReleaseAssetUrl(dl)) return;
+                    if (name == "update-manifest.json") rc.manifestUrl = dl;
+                    else if (name == "update-manifest.json.sig") rc.manifestSigUrl = dl;
+                });
+            }
+            candidates.push_back(std::move(rc));
+        });
+
+        auto selected = policy::selectBestRelease(candidates, res.currentVersion, channel);
+        if (!selected) {
+            res.ok = true;
+            return res;
+        }
+        if (selected->manifestUrl.empty() || selected->manifestSigUrl.empty()) {
+            res.error = "Release is missing signed update manifest.";
+            return res;
+        }
+        if (!httpGetToString(i18n::toWide(selected->manifestUrl), manifestRaw, err) || manifestRaw.empty()) {
+            res.error = err.empty() ? "Could not download update manifest." : err;
+            return res;
+        }
+        if (!httpGetToString(i18n::toWide(selected->manifestSigUrl), manifestSigB64, err) || manifestSigB64.empty()) {
+            res.error = err.empty() ? "Could not download update manifest signature." : err;
+            return res;
+        }
+        if (!selected->htmlUrl.empty()) releaseHtmlUrl = selected->htmlUrl;
+        releaseBodyNotes = selected->notes;
+        releasePrerelease = selected->prerelease;
+    } else if (root.isObject()) {
+        // Direct signed manifest override (primarily for local/CI verification)
+        manifestRaw = body;
+        manifestSigB64 = trimWS(root.str("signature"));
+        releasePrerelease = root.boolean("prerelease", false);
+        if (!root.str("releaseUrl").empty()) releaseHtmlUrl = root.str("releaseUrl");
+    } else {
+        res.error = "Invalid GitHub Releases response.";
+        return res;
+    }
+
+    // Cryptographically verify detached ECDSA P-256 signature with compiled-in public key.
+    if (!verifyReleaseManifestSignature(manifestRaw, manifestSigB64)) {
+        res.error = "Update signature verification failed.";
+        return res;
+    }
+
+    auto mDoc = JsonDoc::parse(manifestRaw);
+    auto j = mDoc.root();
+    if (!j.isObject()) {
+        res.error = "Invalid update manifest.";
+        return res;
+    }
+
+    auto platforms = j["platforms"];
+    if (!platforms.isObject()) {
+        res.error = "Manifest missing platforms section.";
+        return res;
+    }
+
     const std::string topVer = trimWS(j.str("version"));
+    const bool manifestPre = releasePrerelease || j.boolean("prerelease", false) ||
+                             policy::parseSemVer(topVer).isPrerelease();
+    if (channel == policy::UpdateChannel::Stable && manifestPre) {
+        res.ok = true;
+        return res;
+    }
 
     const std::string baseKey = archKeyBase();
     const std::string setupKey = baseKey + "-setup";
@@ -200,7 +254,7 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
         chosenSetup = true;
     } else {
         if (topVer.empty()) {
-            res.error = "Invalid update manifest";
+            res.error = "Invalid update manifest.";
             return res;
         }
         res.ok = true;
@@ -210,12 +264,12 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     std::string remoteVer = trimWS(plat.str("version"));
     if (remoteVer.empty()) remoteVer = topVer;
     if (remoteVer.empty()) {
-        res.error = "Invalid update manifest";
+        res.error = "Invalid update manifest.";
         return res;
     }
 
     res.ok = true;
-    if (!isNewerVersion(remoteVer, res.currentVersion)) {
+    if (!policy::isNewerSemVer(remoteVer, res.currentVersion)) {
         return res;
     }
     if (!manual && !skippedVersion.empty() && remoteVer == skippedVersion) {
@@ -226,13 +280,13 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     plat["urls"].forEachArray([&](JsonVal u) {
         if (u.isString()) {
             auto s = u.str();
-            if (!s.empty()) urls.push_back(std::move(s));
+            if (policy::isApprovedReleaseAssetUrl(s)) urls.push_back(std::move(s));
         }
     });
     std::string sha = plat.str("sha256");
     if (urls.empty() || !detail::isValidSha256Hex(sha)) {
         res.ok = false;
-        res.error = "Manifest platform entry is incomplete";
+        res.error = "Manifest platform entry is incomplete or uses an unapproved URL.";
         return res;
     }
 
@@ -242,13 +296,19 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
             notes = localized.str();
     }
     if (notes.empty()) notes = j.str("notes");
+    if (notes.empty()) notes = releaseBodyNotes;
 
     res.updateAvailable = true;
     res.info.version = std::move(remoteVer);
     res.info.notes = std::move(notes);
+    res.info.releaseUrl = !j.str("releaseUrl").empty() ? j.str("releaseUrl") : releaseHtmlUrl;
     res.info.urls = std::move(urls);
     res.info.sha256 = detail::toLowerAscii(std::move(sha));
+    res.info.manifestRaw = std::move(manifestRaw);
+    res.info.manifestSigB64 = std::move(manifestSigB64);
     res.info.isSetup = chosenSetup;
+    res.info.prerelease = manifestPre;
+    res.info.signatureVerified = true;
     return res;
 }
 
@@ -321,8 +381,19 @@ RemoteSnapshot RemoteManager::snapshot() const {
     return impl_->state;
 }
 
+void RemoteManager::setChannelConfig(const std::string& channel, bool autoDownload) {
+    RemoteSnapshot snap;
+    {
+        std::lock_guard lock(impl_->mutex);
+        impl_->state.channel = policy::channelToString(policy::parseChannel(channel, policy::UpdateChannel::Stable));
+        impl_->state.autoDownload = autoDownload;
+        snap = impl_->state;
+    }
+    impl_->notify(snap);
+}
+
 void RemoteManager::checkIfStale(const std::string& resolvedLang, const std::string& skippedVersion,
-                                 uint64_t minIntervalMs) {
+                                 uint64_t minIntervalMs, const std::string& channelOverride) {
     {
         std::lock_guard lock(impl_->mutex);
         const ULONGLONG now = GetTickCount64();
@@ -330,10 +401,12 @@ void RemoteManager::checkIfStale(const std::string& resolvedLang, const std::str
             return;
         }
     }
-    checkAsync(resolvedLang, skippedVersion);
+    checkAsync(resolvedLang, skippedVersion, channelOverride);
 }
 
-void RemoteManager::checkAsync(const std::string& resolvedLang, const std::string& skippedVersion) {
+void RemoteManager::checkAsync(const std::string& resolvedLang, const std::string& skippedVersion,
+                               const std::string& channelOverride) {
+    std::string activeChannel;
     {
         std::lock_guard lock(impl_->mutex);
         if (impl_->checking ||
@@ -344,10 +417,11 @@ void RemoteManager::checkAsync(const std::string& resolvedLang, const std::strin
         }
         impl_->checking = true;
         impl_->lastCheckedAtMs = GetTickCount64();
+        activeChannel = channelOverride.empty() ? impl_->state.channel : channelOverride;
     }
     std::weak_ptr<Impl> weak = impl_;
-    std::thread([weak, resolvedLang, skippedVersion] {
-        auto res = checkForUpdates(resolvedLang, false, skippedVersion);
+    std::thread([weak, resolvedLang, skippedVersion, activeChannel] {
+        auto res = checkForUpdates(resolvedLang, false, skippedVersion, L"", activeChannel);
         auto impl = weak.lock();
         if (!impl) return;
         RemoteSnapshot snap;
@@ -368,6 +442,9 @@ void RemoteManager::checkAsync(const std::string& resolvedLang, const std::strin
                 impl->state.current = res.currentVersion;
                 impl->state.available = res.info.version;
                 impl->state.notes = res.info.notes;
+                impl->state.releaseUrl = res.info.releaseUrl;
+                impl->state.prerelease = res.info.prerelease;
+                impl->state.signatureVerified = res.info.signatureVerified;
                 impl->state.phase = RemotePhase::Available;
                 impl->state.progress = 0.0;
                 impl->state.error.clear();
@@ -376,6 +453,9 @@ void RemoteManager::checkAsync(const std::string& resolvedLang, const std::strin
                 impl->lastAvailable.reset();
                 impl->state.available.clear();
                 impl->state.notes.clear();
+                impl->state.releaseUrl.clear();
+                impl->state.prerelease = false;
+                impl->state.signatureVerified = false;
                 impl->state.phase = RemotePhase::Idle;
                 impl->state.progress = 0.0;
                 impl->state.error.clear();
@@ -388,12 +468,15 @@ void RemoteManager::checkAsync(const std::string& resolvedLang, const std::strin
 }
 
 CheckResult RemoteManager::checkNow(const std::string& resolvedLang, bool manual,
-                                    const std::string& skippedVersion) {
+                                    const std::string& skippedVersion,
+                                    const std::string& channelOverride) {
+    std::string activeChannel;
     {
         std::lock_guard lock(impl_->mutex);
         impl_->lastCheckedAtMs = GetTickCount64();
+        activeChannel = channelOverride.empty() ? impl_->state.channel : channelOverride;
     }
-    auto res = checkForUpdates(resolvedLang, manual, skippedVersion);
+    auto res = checkForUpdates(resolvedLang, manual, skippedVersion, L"", activeChannel);
     RemoteSnapshot snap;
     bool changed = false;
     {
@@ -409,6 +492,9 @@ CheckResult RemoteManager::checkNow(const std::string& resolvedLang, bool manual
                 impl_->state.current = res.currentVersion;
                 impl_->state.available = res.info.version;
                 impl_->state.notes = res.info.notes;
+                impl_->state.releaseUrl = res.info.releaseUrl;
+                impl_->state.prerelease = res.info.prerelease;
+                impl_->state.signatureVerified = res.info.signatureVerified;
                 impl_->state.phase = RemotePhase::Available;
                 impl_->state.progress = 0.0;
                 impl_->state.error.clear();
@@ -417,6 +503,9 @@ CheckResult RemoteManager::checkNow(const std::string& resolvedLang, bool manual
                 impl_->lastAvailable.reset();
                 impl_->state.available.clear();
                 impl_->state.notes.clear();
+                impl_->state.releaseUrl.clear();
+                impl_->state.prerelease = false;
+                impl_->state.signatureVerified = false;
                 impl_->state.phase = RemotePhase::Idle;
                 impl_->state.progress = 0.0;
                 impl_->state.error.clear();
@@ -445,7 +534,12 @@ bool RemoteManager::installAvailable(bool relaunchPanel,
         }
     }
     if (needsManualRefresh) {
-        auto check = checkForUpdates(manualRefreshLang, true, "");
+        std::string ch;
+        {
+            std::lock_guard lock(impl_->mutex);
+            ch = impl_->state.channel;
+        }
+        auto check = checkForUpdates(manualRefreshLang, true, "", L"", ch);
         if (check.ok && check.updateAvailable) {
             std::lock_guard lock(impl_->mutex);
             if (impl_->state.phase == RemotePhase::Idle || impl_->state.phase == RemotePhase::Error) {

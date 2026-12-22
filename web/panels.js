@@ -104,9 +104,49 @@ export function installPanels({
     content.replaceChildren();
     const card = el('div', null, 'updateCard');
     const header = el('div', null, 'updateHeader');
-    header.append(el('span', t('update.panelTitle'), 'updateTitle'),
-      el('span', update.available ? `v${update.available}` : '', 'updateVersion'));
+    header.append(
+      el('span', t('update.panelTitle'), 'updateTitle'),
+      el('span', update.available ? `v${update.available}` : (update.current ? `v${update.current}` : ''), 'updateVersion'),
+    );
     card.append(header);
+
+    const curChannel = update.channel === 'beta' ? 'beta' : 'stable';
+    segmentedField(
+      card,
+      'Update Channel',
+      [
+        ['stable', 'Stable'],
+        ['beta', 'Beta'],
+      ],
+      curChannel,
+      async (nextCh) => {
+        try {
+          const res = await api('/api/update/channel', 'POST', { channel: nextCh });
+          if (res?.update) onHostUpdate(res.update);
+          if (showToast) showToast(`Update channel switched to ${nextCh === 'beta' ? 'Beta' : 'Stable'}`, 3000);
+        } catch (err) {
+          if (showToast) showToast(err.message, 4000);
+        }
+      },
+    );
+    segmentedField(
+      card,
+      'Auto-Download',
+      [
+        ['off', t('panel.off')],
+        ['on', t('panel.on')],
+      ],
+      update.autoDownload ? 'on' : 'off',
+      async (v) => {
+        try {
+          const res = await api('/api/update/channel', 'POST', { autoDownload: v === 'on' });
+          if (res?.update) onHostUpdate(res.update);
+        } catch (err) {
+          if (showToast) showToast(err.message, 4000);
+        }
+      },
+    );
+
     if (update.notes) card.append(el('div', update.notes, 'updateNotes'));
     if (busyUpdate()) {
       const wrap = el('div', null, 'updateProgressWrap');
@@ -121,19 +161,54 @@ export function installPanels({
     }
     if (update.state === 'error') card.append(el('div', update.error ? localizeError(update.error) : t('update.failed'), 'updateError'));
     if (!busyUpdate()) {
-      const button = el('button', t('update.action'), 'updatePrimary');
-      button.onclick = async () => {
-        button.disabled = true;
+      const checkBtn = el('button', 'Check for Updates', 'panelActionBtn');
+      checkBtn.type = 'button';
+      checkBtn.onclick = async () => {
+        checkBtn.disabled = true;
         try {
-          const result = await api('/api/update/install', 'POST');
-          onHostUpdate(result.update);
-          if (result?.ok && result.update?.state === 'available') closePanel();
-        } catch (error) {
-          onHostUpdate({ ...update, state: 'error', error: error.detail || error.message });
+          const res = await api('/api/update/check', 'POST', { manual: true });
+          if (res?.update) onHostUpdate(res.update);
+          if (showToast) {
+            showToast(res?.updateAvailable ? `Update v${res.update?.available} available` : 'Up to date', 3500);
+          }
+        } catch (err) {
+          onHostUpdate({ ...update, state: 'error', error: err.detail || err.message });
+        } finally {
+          checkBtn.disabled = false;
         }
       };
-      card.append(button);
+      card.append(checkBtn);
+
+      if (update.available) {
+        const label = update.state === 'error' ? 'Retry Install' : t('update.action');
+        const button = el('button', label, 'updatePrimary');
+        button.onclick = async () => {
+          const active = Boolean(getCurrent()?.id);
+          if (active && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+            const ok = window.confirm(`Install TailRemote_Extend v${update.available} now? Active remote sessions will briefly disconnect while updating.`);
+            if (!ok) return;
+          }
+          button.disabled = true;
+          try {
+            const result = await api('/api/update/install', 'POST', { confirmInterrupt: true });
+            onHostUpdate(result.update);
+            if (result?.ok && result.update?.state === 'available') closePanel();
+          } catch (error) {
+            onHostUpdate({ ...update, state: 'error', error: error.detail || error.message });
+          } finally {
+            button.disabled = false;
+          }
+        };
+        card.append(button);
+      }
     }
+    const histWrap = el('div', null, 'sourceFooterWrap');
+    const histLink = el('a', 'Release History & Downloads', 'sourceFooterLink');
+    histLink.href = update.historyUrl || 'https://github.com/hmy0901/TailRemote_Extend/releases';
+    histLink.target = '_blank';
+    histLink.rel = 'noopener noreferrer';
+    histWrap.append(histLink);
+    card.append(histWrap);
     content.append(card);
   }
 
