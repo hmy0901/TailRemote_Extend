@@ -3,6 +3,7 @@ param(
     [ValidateSet('x64')][string]$Architecture='x64',
     [string]$Version='2.0.0',
     [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
+    [string]$WebView2Dir='',
     [switch]$Tests,
     [switch]$UnitTests,
     [switch]$HttpTests
@@ -18,10 +19,18 @@ $build="$Cache/build-$Architecture"
 $platform='x64'
 $buildUnitTests=if($Tests -or $UnitTests){'ON'}else{'OFF'}
 $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
-& cmake -S "$root/windows" -B $build -A $platform `
-    "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
-    "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
-    "-DTAILREMOTE_VERSION=$Version" | Out-Host
+$cmakeArgs = @(
+    '-S', "$root/windows",
+    '-B', $build,
+    '-A', $platform,
+    "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests",
+    "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests",
+    "-DTAILREMOTE_VERSION=$Version"
+)
+if ($WebView2Dir) {
+    $cmakeArgs += "-DTAILREMOTE_WEBVIEW2_DIR=$WebView2Dir"
+}
+& cmake @cmakeArgs | Out-Host
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
 & cmake --build $build --config Release --parallel | Out-Host
 if($LASTEXITCODE -ne 0){throw 'Windows build failed'}
