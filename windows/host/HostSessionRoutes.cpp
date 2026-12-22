@@ -43,6 +43,7 @@ struct StreamOptions {
     std::optional<int> cap;
     std::optional<bool> showCursor;
     std::optional<bool> paused;
+    std::optional<perf::PerfProfile> profile;
 };
 bool parseStreamOptions(JsonVal body, StreamOptions& out, std::string* err = nullptr) {
     if (!body["fps"].isNull()) {
@@ -57,6 +58,14 @@ bool parseStreamOptions(JsonVal body, StreamOptions& out, std::string* err = nul
     }
     if (body["showCursor"].isBool()) out.showCursor = body.boolean("showCursor");
     if (body["paused"].isBool()) out.paused = body.boolean("paused");
+    if (body["profile"].isString()) {
+        perf::PerfProfile p = perf::PerfProfile::Balanced;
+        if (!perf::parsePerfProfile(body.str("profile"), p)) {
+            if (err) *err = "Unsupported performance profile";
+            return false;
+        }
+        out.profile = p;
+    }
     return true;
 }
 
@@ -65,25 +74,27 @@ struct BitrateAdjustment {
     int targetCap = 0;
 };
 
-// Computes shared bandwidth budget across all unpaused sessions belonging to clientId.
+// Computes FPS-weighted shared bandwidth budget across all unpaused sessions belonging to clientId.
 std::vector<BitrateAdjustment> computeClientBitrateRebalanceLocked(const SessionMap& sessions, const std::string& clientId) {
     std::vector<BitrateAdjustment> plan;
     if (clientId.empty()) return plan;
     int activeUnpaused = 0;
+    int totalFps = 0;
     int sharedCeiling = 50000000;
     for (const auto& [sid, active] : sessions) {
         if (active.clientId == clientId && !active.paused && active.session) {
             ++activeUnpaused;
+            totalFps += std::max(1, active.session->targetFps());
             sharedCeiling = std::min(sharedCeiling, active.requestedMaxBitrate);
         }
     }
     if (activeUnpaused <= 0) return plan;
-    const int perStreamCap = activeUnpaused == 1
-        ? sharedCeiling
-        : std::max(1500000, sharedCeiling / activeUnpaused);
     for (const auto& [sid, active] : sessions) {
         if (active.clientId == clientId && !active.paused && active.session) {
-            const int capped = std::min(active.requestedMaxBitrate, perStreamCap);
+            const int weighted = activeUnpaused == 1
+                ? sharedCeiling
+                : perf::weightedStreamBitrateBps(sharedCeiling, active.session->targetFps(), totalFps);
+            const int capped = std::min(active.requestedMaxBitrate, weighted);
             plan.push_back({active.session, capped});
         }
     }
@@ -287,11 +298,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         const bool hdr = offer.boolean("hdr", false);
+        perf::PerfProfile initialProfile = perf::PerfProfile::Balanced;
+        if (offer["profile"].isString()) {
+            perf::parsePerfProfile(offer.str("profile"), initialProfile);
+        }
         std::string sdp, ansErr;
         if (!session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), sdp, ansErr,
                              codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr)) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
+        session->updateStream(std::nullopt, std::nullopt, std::nullopt, nullptr, std::nullopt, initialProfile);
         std::vector<std::shared_ptr<Session>> displaced;
         std::vector<BitrateAdjustment> bitratePlan;
         const bool multiDevice = offer.boolean("multiDevice", false);
@@ -383,7 +399,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             StreamOptions opts;
             std::string parseErr;
             if (!parseStreamOptions(bodyDoc.root(), opts, &parseErr)) return replyError(res, parseErr, 400);
-            if (!session->updateStream(opts.fps, opts.cap, opts.showCursor, &parseErr, opts.paused)) return replyError(res, parseErr, 400);
+            if (!session->updateStream(opts.fps, opts.cap, opts.showCursor, &parseErr, opts.paused, opts.profile)) return replyError(res, parseErr, 400);
             {
                 std::lock_guard lock(mutex);
                 auto it = sessions.find(r.segment);
@@ -439,19 +455,36 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             outDoc.root().set("sdp", sdp);
             return reply(res, outDoc);
         }
+        const tailrtc_stats_t trStats = session->transportStats();
         auto& s = *session->stats;
         std::lock_guard lock(s.mutex);
         auto doc = MutJsonDoc::object();
+        const double ramMb = static_cast<double>(s.processRamBytes) / (1024.0 * 1024.0);
+        const double vramMb = static_cast<double>(s.gpuVramBytes) / (1024.0 * 1024.0);
         doc.root().set("encoderImplementation", s.backend)
                   .set("powerEfficientEncoder", !s.backend.empty() && s.backend != "h264_mf_software")
+                  .set("captureMode", s.capture)
+                  .set("colorConvert", s.colorConvert)
+                  .set("captureFrames", s.captureFrames)
+                  .set("captureFpsActual", s.captureFpsActual)
+                  .set("encodeFpsActual", s.encodeFpsActual)
                   .set("framesEncoded", s.frames)
+                  .set("framesDroppedStale", s.framesDroppedStale)
+                  .set("staticThrottled", s.staticThrottled)
                   .set("frameWidth", s.width)
                   .set("frameHeight", s.height)
                   .set("targetBitrate", s.targetBitrate)
                   .set("maxBitrate", s.maxBitrate)
                   .set("captureFps", s.captureFps.load())
+                  .set("profile", perf::profileToString(static_cast<perf::PerfProfile>(s.perfProfile.load())))
                   .set("hdr", s.hdr)
+                  .set("totalCaptureTime", s.captureSeconds)
                   .set("totalEncodeTime", s.seconds)
+                  .set("tailrtcRttMs", trStats.rtt_ms)
+                  .set("tailrtcPacketsSent", static_cast<int64_t>(trStats.packets_sent))
+                  .set("tailrtcRetransmits", static_cast<int64_t>(trStats.retransmitted_packets_sent))
+                  .set("hostProcessRamMB", ramMb)
+                  .set("hostGpuVramMB", vramMb)
                   .set("error", s.error);
         if (!s.errorCode.empty()) doc.root().set("errorCode", s.errorCode);
         if (!networkPath.empty()) doc.root().set("networkPath", networkPath);

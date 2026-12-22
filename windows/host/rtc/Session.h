@@ -1,5 +1,7 @@
 #pragma once
 #include "media/CapturePolicy.h"
+#include "CursorProtocol.h"
+#include "PerformancePolicy.h"
 #include "Input.h"
 #include "Loopback.h"
 #include "RtcMedia.h"
@@ -53,12 +55,16 @@ public:
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr,
-                      std::optional<bool> paused = std::nullopt);
+                      std::optional<bool> paused = std::nullopt,
+                      std::optional<perf::PerfProfile> profile = std::nullopt);
     bool switchDisplay(Display display, std::optional<int> fps, std::optional<int> maxBitrate,
                        std::optional<bool> showCursor = std::nullopt,
                        std::optional<std::string> expectedDisplayId = std::nullopt);
     void releaseInputs();
     bool isPaused() const;
+    int targetFps() const { return fps_; }
+    perf::PerfProfile perfProfile() const { return perfProfile_; }
+    tailrtc_stats_t transportStats() const;
     std::string currentDisplayId() const;
     bool answer(const std::string& offer, const std::string& ip, bool audio,
                 std::string& sdpOut, std::string& errOut,
@@ -86,6 +92,8 @@ private:
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
+    void startCursorTracker();
+    void stopCursorTracker();
 
     Rtc& rtc_;
     Display display_;
@@ -95,8 +103,14 @@ private:
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;
     Loopback loopback_;
+    std::jthread cursorThread_;
+    mutable std::mutex cursorBoundsMutex_;
+    RECT cursorBounds_{};
+    std::atomic_bool cursorEmbedded_{false};
+    std::atomic_bool cursorForceSend_{true};
 
     int fps_, maxBitrate_, startBitrate_;
+    perf::PerfProfile perfProfile_ = perf::PerfProfile::Balanced;
     std::atomic_bool offered_{false};
     bool rateConfigured_ = false;
     std::string remoteIceUfrag_;

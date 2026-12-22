@@ -138,18 +138,29 @@ bool attachVirtualDisplay(const std::wstring& deviceName, int targetW, int targe
 
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
     dm.dmPosition.x = maxRight;
     dm.dmPosition.y = rightmostY;
     dm.dmPelsWidth = static_cast<DWORD>(targetW);
     dm.dmPelsHeight = static_cast<DWORD>(targetH);
     dm.dmBitsPerPel = 32;
+    dm.dmDisplayFrequency = 60;
 
     LONG r1 = ChangeDisplaySettingsExW(deviceName.c_str(), &dm, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr);
     LONG r2 = ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
+    if (r1 != DISP_CHANGE_SUCCESSFUL || r2 != DISP_CHANGE_SUCCESSFUL) {
+        dm.dmFields &= ~DM_DISPLAYFREQUENCY;
+        dm.dmDisplayFrequency = 0;
+        r1 = ChangeDisplaySettingsExW(deviceName.c_str(), &dm, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr);
+        r2 = ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
+    }
     if (r1 == DISP_CHANGE_SUCCESSFUL && r2 == DISP_CHANGE_SUCCESSFUL) {
         for (int i = 0; i < 15; ++i) {
-            if (!findVirtualDisplayDeviceName(true).empty()) return true;
+            std::wstring attached = findVirtualDisplayDeviceName(true);
+            if (!attached.empty()) {
+                applyModeToDevice(attached, targetW, targetH, 60);
+                return true;
+            }
             Sleep(200);
         }
     }

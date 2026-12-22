@@ -81,7 +81,8 @@ bool measure(Encoder& enc, ID3D11Texture2D* sample, const uint8_t* nv12, int fps
 
 std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
-                                      std::string* err, H264Profile h264Profile, bool hdr) {
+                                      std::string* err, H264Profile h264Profile, bool hdr,
+                                      perf::PerfProfile profile) {
     ComPtr<ID3D11Device> source;
     sample->GetDevice(&source);
     D3D11_TEXTURE2D_DESC desc{};
@@ -98,7 +99,7 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
     { std::lock_guard lock(cacheMutex); if (auto i = cache.find(key); i != cache.end()) cached = i->second; }
     auto open = [&](const Candidate& choice, std::string* openErr) -> std::unique_ptr<Encoder> {
         auto enc = std::make_unique<Encoder>();
-        if (!enc->open(source.Get(), choice.name, desc.Width, desc.Height, fps, bitrate, choice.device.Get(), openErr, h264Profile, useHdr))
+        if (!enc->open(source.Get(), choice.name, desc.Width, desc.Height, fps, bitrate, choice.device.Get(), openErr, h264Profile, useHdr, profile))
             return nullptr;
         return enc;
     };
@@ -178,7 +179,8 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
 
 std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec codec, int fps, int bitrate,
                                                std::string& implementation, const std::vector<std::string>& failed,
-                                               std::string* err, H264Profile h264Profile) {
+                                               std::string* err, H264Profile h264Profile,
+                                               perf::PerfProfile profile) {
     if (codec == VideoCodec::H265) {
         if (err) *err = "No hardware HEVC encoder available";
         return nullptr;
@@ -189,7 +191,7 @@ std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec
         return nullptr;
     }
     auto encoder = std::make_unique<Encoder>();
-    if (!encoder->open(nullptr, kSoftwareLabel, width, height, fps, bitrate, nullptr, err, h264Profile)) {
+    if (!encoder->open(nullptr, kSoftwareLabel, width, height, fps, bitrate, nullptr, err, h264Profile, false, profile)) {
         return nullptr;
     }
     implementation = kSoftwareLabel;
@@ -198,7 +200,8 @@ std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec
 
 std::unique_ptr<Encoder> selectNv12Encoder(int width, int height, VideoCodec codec, int fps, int bitrate,
                                            std::string& implementation, const std::vector<std::string>& failed,
-                                           std::string* err, H264Profile h264Profile) {
+                                           std::string* err, H264Profile h264Profile,
+                                           perf::PerfProfile profile) {
     if (width < 2 || height < 2 || (width & 1) != 0 || (height & 1) != 0) {
         if (err) *err = "Invalid NV12 frame dimensions";
         return nullptr;
@@ -209,7 +212,7 @@ std::unique_ptr<Encoder> selectNv12Encoder(int width, int height, VideoCodec cod
 
     auto open = [&](const Candidate& choice, std::string* openErr) -> std::unique_ptr<Encoder> {
         auto enc = std::make_unique<Encoder>();
-        if (!enc->open(nullptr, choice.name, width, height, fps, bitrate, choice.device.Get(), openErr, h264Profile))
+        if (!enc->open(nullptr, choice.name, width, height, fps, bitrate, choice.device.Get(), openErr, h264Profile, false, profile))
             return nullptr;
         return enc;
     };
@@ -266,7 +269,7 @@ std::unique_ptr<Encoder> selectNv12Encoder(int width, int height, VideoCodec cod
             return encoder;
         }
     }
-    return selectSoftwareEncoder(width, height, codec, fps, bitrate, implementation, failed, err, h264Profile);
+    return selectSoftwareEncoder(width, height, codec, fps, bitrate, implementation, failed, err, h264Profile, profile);
 }
 
 void invalidateEncoderCache(std::string_view implementation) {

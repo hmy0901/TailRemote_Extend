@@ -1,6 +1,7 @@
 #pragma once
 #include "Desktop.h"
 #include "EncoderSelection.h"
+#include "PerformancePolicy.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -40,7 +41,10 @@ public:
 
     bool open(ID3D11Device* device, const std::string& backend, int width, int height, int fps, int bitrate,
               ID3D11Device* encodeDevice = nullptr, std::string* err = nullptr,
-              H264Profile h264Profile = H264Profile::Baseline, bool hdr = false);
+              H264Profile h264Profile = H264Profile::Baseline, bool hdr = false,
+              perf::PerfProfile profile = perf::PerfProfile::Balanced);
+    void setPerfProfile(perf::PerfProfile profile);
+    int pendingOutputCount() const;
     using Packet = std::function<void(const EncodedPacket&)>;
     void setPacketCallback(Packet callback);
     bool encode(ID3D11Texture2D* texture, int64_t pts, bool key,
@@ -163,21 +167,25 @@ private:
     bool hdr_ = false;
     bool vbrRateControl_ = false;
     bool nvencVbr_ = false;
+    std::atomic<uint8_t> profile_{static_cast<uint8_t>(perf::PerfProfile::Balanced)};
 };
 
 std::vector<std::string> encoders(UINT vendor, VideoCodec codec = VideoCodec::H264);
 std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
                                       std::string* err = nullptr,
-                                      H264Profile h264Profile = H264Profile::Baseline, bool hdr = false);
+                                      H264Profile h264Profile = H264Profile::Baseline, bool hdr = false,
+                                      perf::PerfProfile profile = perf::PerfProfile::Balanced);
 std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec codec, int fps, int bitrate,
                                                std::string& implementation, const std::vector<std::string>& failed,
                                                std::string* err = nullptr,
-                                               H264Profile h264Profile = H264Profile::Baseline);
+                                               H264Profile h264Profile = H264Profile::Baseline,
+                                               perf::PerfProfile profile = perf::PerfProfile::Balanced);
 std::unique_ptr<Encoder> selectNv12Encoder(int width, int height, VideoCodec codec, int fps, int bitrate,
                                            std::string& implementation, const std::vector<std::string>& failed,
                                            std::string* err = nullptr,
-                                           H264Profile h264Profile = H264Profile::Baseline);
+                                           H264Profile h264Profile = H264Profile::Baseline,
+                                           perf::PerfProfile profile = perf::PerfProfile::Balanced);
 void invalidateEncoderCache(std::string_view implementation);
 bool supportsHardwareHEVC();
 } // namespace tv

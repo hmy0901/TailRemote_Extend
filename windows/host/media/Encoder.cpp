@@ -184,10 +184,13 @@ Encoder::~Encoder() {
 }
 
 bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int h, int fps, int bitrate,
-                   ID3D11Device* encodeDevice, std::string* err, H264Profile h264Profile, bool hdr) {
+                   ID3D11Device* encodeDevice, std::string* err, H264Profile h264Profile, bool hdr,
+                   perf::PerfProfile profile) {
     if (st_->mft || eventCallback_) { if (err) *err = "Encoder already open"; return false; }
     if (!ensureMediaFoundation(err)) return false;
 
+    profile_.store(static_cast<uint8_t>(profile), std::memory_order_release);
+    const auto tuning = perf::tuningForProfile(profile);
     software_ = (backend == "h264_mf_software");
     vbrRateControl_ = false;
     nvencVbr_ = false;
@@ -358,17 +361,19 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(bitrate, profile));
     } else if (nvencVbr_) {
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, profile == perf::PerfProfile::Quality ? 16u : 20u);
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(bitrate, profile));
     } else {
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(bitrate, profile));
     }
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
-    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(
+        hevc ? std::min(tuning.maxGopSecondsHevc * fps_, fps_ * tuning.maxGopSecondsHevc) : fps_ * tuning.gopSecondsH264));
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, tuning.qualityVsSpeed);
 
     ComPtr<IMFMediaType> outType;
     if (!requireHr(MFCreateMediaType(&outType), "Create output media type", err) ||
@@ -446,11 +451,15 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(bitrate, profile));
     } else if (nvencVbr_) {
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, profile == perf::PerfProfile::Quality ? 16u : 20u);
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(bitrate, profile));
+    } else {
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(bitrate, profile));
     }
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, tuning.qualityVsSpeed);
     applyBitrate(targetBitrate_);
 
     MFT_OUTPUT_STREAM_INFO streamInfo{};
@@ -483,6 +492,24 @@ void Encoder::setBitrate(int bitrate) {
     std::lock_guard lk(st_->mftMutex);
     targetBitrate_ = bitrate;
     applyBitrate(bitrate);
+}
+
+void Encoder::setPerfProfile(perf::PerfProfile profile) {
+    profile_.store(static_cast<uint8_t>(profile), std::memory_order_release);
+    std::lock_guard lk(st_->mftMutex);
+    if (!codecApi_) return;
+    const auto tuning = perf::tuningForProfile(profile);
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, tuning.qualityVsSpeed);
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, perf::vbvBufferBytes(appliedBitrate_ > 0 ? appliedBitrate_ : targetBitrate_, profile));
+    if (nvencVbr_) {
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, profile == perf::PerfProfile::Quality ? 16u : 20u);
+    }
+}
+
+int Encoder::pendingOutputCount() const {
+    if (!st_ || !async_) return 0;
+    std::lock_guard lk(st_->stateMutex);
+    return st_->pendingOutputs;
 }
 
 } // namespace tv

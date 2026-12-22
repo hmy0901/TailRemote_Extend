@@ -95,7 +95,8 @@ bool Desktop::tryEnableSecureGdiFallback(bool allowed, const DesktopSyncState& s
     return false;
 }
 
-CaptureResult Desktop::captureSecureGdi(unsigned timeout, bool showCursor, std::string* err) {
+CaptureResult Desktop::captureSecureGdi(unsigned timeout, bool showCursor, std::string* err,
+                                          int targetFps, int gdiMinIntervalMs) {
     const auto sync = checkThreadInputDesktop();
     if (sync.mismatch) {
         return CaptureResult::DesktopSwitch;
@@ -156,7 +157,9 @@ CaptureResult Desktop::captureSecureGdi(unsigned timeout, bool showCursor, std::
     lastShowCursor_ = showCursor;
     if (!convert(composited_.Get(), err)) return CaptureResult::Error;
     received_ = true;
-    nextGdiCaptureAt_ = GetTickCount64() + 33;
+    const int safeFps = std::clamp(targetFps, 1, 120);
+    const int stepMs = std::max(std::max(1, gdiMinIntervalMs), 1000 / safeFps);
+    nextGdiCaptureAt_ = GetTickCount64() + static_cast<ULONGLONG>(stepMs);
     return CaptureResult::Frame;
 }
 
@@ -270,7 +273,8 @@ bool Desktop::initSoftwareGdiFallback(std::string* err, bool recoverable) {
     return true;
 }
 
-CaptureResult Desktop::captureSoftwareGdi(unsigned timeout, bool showCursor, std::string* err) {
+CaptureResult Desktop::captureSoftwareGdi(unsigned timeout, bool showCursor, std::string* err,
+                                            int targetFps, int gdiMinIntervalMs) {
     const auto sync = checkThreadInputDesktop();
     if (sync.mismatch) {
         return CaptureResult::DesktopSwitch;
@@ -337,7 +341,9 @@ CaptureResult Desktop::captureSoftwareGdi(unsigned timeout, bool showCursor, std
     cursorEmbedded_ = false;
     lastShowCursor_ = showCursor;
     received_ = true;
-    nextGdiCaptureAt_ = GetTickCount64() + 33;
+    const int safeFps = std::clamp(targetFps, 1, 120);
+    const int stepMs = std::max(std::max(1, gdiMinIntervalMs), 1000 / safeFps);
+    nextGdiCaptureAt_ = GetTickCount64() + static_cast<ULONGLONG>(stepMs);
     return CaptureResult::Frame;
 }
 } // namespace tv

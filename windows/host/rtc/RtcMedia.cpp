@@ -1,6 +1,8 @@
 #include "RtcMedia.h"
 #include "../media/CapturePolicy.h"
 #include "../media/DesktopSync.h"
+#include <dxgi1_4.h>
+#include <psapi.h>
 #include <roapi.h>
 #include <algorithm>
 #include <chrono>
@@ -8,6 +10,29 @@
 #include <vector>
 
 namespace tv {
+namespace {
+uint64_t queryProcessWorkingSetBytes() noexcept {
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<uint64_t>(pmc.WorkingSetSize);
+    }
+    return 0;
+}
+
+uint64_t queryGpuVramBytes(ID3D11Device* device) noexcept {
+    if (!device) return 0;
+    ComPtr<IDXGIDevice> dxgi;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || !dxgi) return 0;
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgi->GetAdapter(&adapter)) || !adapter) return 0;
+    ComPtr<IDXGIAdapter3> adapter3;
+    if (FAILED(adapter.As(&adapter3)) || !adapter3) return 0;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return 0;
+    return static_cast<uint64_t>(info.CurrentUsage);
+}
+} // namespace
 
 VideoPipeline::VideoPipeline(Display display,
                              std::shared_ptr<StreamStats> stats,
@@ -167,6 +192,7 @@ VideoPipeline::VideoPipeline(Display display,
                 if (pendingSwitch) {
                     const int initFps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
                     const int initRate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
+                    const auto initProfile = static_cast<perf::PerfProfile>(perfProfile_.load(std::memory_order_acquire));
                     const auto targetSize = targetSizeFor(*pendingSwitch, initFps);
                     const bool wantHdr = hdr && !hdrFallback && codec == VideoCodec::H265 && pendingSwitch->hdr;
                     std::string switchErr;
@@ -174,9 +200,9 @@ VideoPipeline::VideoPipeline(Display display,
                     if (desktop) {
                         encoder = desktop->texture()
                             ? selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
-                                            initFps, initRate, implementation, failed, &switchErr, h264Profile, desktop->isHdrOutput())
+                                            initFps, initRate, implementation, failed, &switchErr, h264Profile, desktop->isHdrOutput(), initProfile)
                             : selectNv12Encoder(desktop->width(), desktop->height(), codec,
-                                                initFps, initRate, implementation, failed, &switchErr, h264Profile);
+                                                initFps, initRate, implementation, failed, &switchErr, h264Profile, initProfile);
                         if (!encoder && desktop->isHdrOutput()) {
                             hdrFallback = true;
                             failed.clear();
@@ -184,9 +210,9 @@ VideoPipeline::VideoPipeline(Display display,
                             if (desktop) {
                                 encoder = desktop->texture()
                                     ? selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
-                                                    initFps, initRate, implementation, failed, &switchErr, h264Profile, false)
+                                                    initFps, initRate, implementation, failed, &switchErr, h264Profile, false, initProfile)
                                     : selectNv12Encoder(desktop->width(), desktop->height(), codec,
-                                                        initFps, initRate, implementation, failed, &switchErr, h264Profile);
+                                                        initFps, initRate, implementation, failed, &switchErr, h264Profile, initProfile);
                             }
                         }
                     }
@@ -272,13 +298,13 @@ VideoPipeline::VideoPipeline(Display display,
                     double pacedTsUs = -1.0;
                     auto lastSent = std::chrono::steady_clock::time_point{};
                     auto next = std::chrono::steady_clock::now();
-                    auto stillInterval = [&]() -> std::chrono::milliseconds {
-                        static constexpr int kSettleIntervalsMs[6] = {35, 50, 70, 95, 120, 150};
-                        if (settleRemaining > 0) {
-                            const int idx = std::clamp(6 - settleRemaining, 0, 5);
-                            return std::chrono::milliseconds(kSettleIntervalsMs[idx]);
-                        }
-                        return std::chrono::milliseconds(250);
+                    auto fpsWindowStart = next;
+                    int fpsWindowCaptures = 0;
+                    int fpsWindowEncodes = 0;
+                    auto lastMemSample = next - std::chrono::seconds(5);
+                    auto lastAppliedProfile = static_cast<perf::PerfProfile>(perfProfile_.load(std::memory_order_acquire));
+                    auto stillInterval = [&](perf::PerfProfile prof) -> std::chrono::milliseconds {
+                        return std::chrono::milliseconds(perf::staticBackoffIntervalMs(settleRemaining, prof));
                     };
 
                     bool wasPaused = false;
@@ -301,6 +327,8 @@ VideoPipeline::VideoPipeline(Display display,
                             next = std::chrono::steady_clock::now();
                         }
                         const int fps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
+                        const auto curProfile = static_cast<perf::PerfProfile>(perfProfile_.load(std::memory_order_acquire));
+                        const auto curTuning = perf::tuningForProfile(curProfile);
                         const auto desiredSize = targetSizeFor(currentDisplay, fps);
                         if (desiredSize.width != desktop->width() || desiredSize.height != desktop->height()) {
                             resetSoftwareBridgeRecovery(bridgeRecovery);
@@ -315,7 +343,7 @@ VideoPipeline::VideoPipeline(Display display,
                         unsigned waitMs = 100;
                         if (valid) {
                             const auto sinceLast = beforeCapture - lastSent;
-                            const auto still = stillInterval();
+                            const auto still = stillInterval(curProfile);
                             if (kfPending || sinceLast >= still) {
                                 waitMs = 0;
                             } else {
@@ -324,8 +352,10 @@ VideoPipeline::VideoPipeline(Display display,
                                 waitMs = static_cast<unsigned>(std::clamp<long long>(stillRemMs, 1, capMs));
                             }
                         }
-                        auto res = desktop->captureFrame(waitMs, stats->showCursor.load(std::memory_order_relaxed), &iterErr);
+                        auto res = desktop->captureFrame(waitMs, stats->showCursor.load(std::memory_order_relaxed), &iterErr,
+                                                         fps, curTuning.gdiMinIntervalMs);
                         const auto now = std::chrono::steady_clock::now();
+                        const double captureSec = std::chrono::duration<double>(now - beforeCapture).count();
                         if (bridgeRecovery.probedPid != 0 && desktop->isSoftwareCapture()) {
                             applyBridgeRecoveryPolicy(*desktop);
                         }
@@ -370,12 +400,40 @@ VideoPipeline::VideoPipeline(Display display,
                             consecutiveErrors = 0;
                             consecutiveDesktopSwitches = 0;
                             settleRemaining = 6;
+                            ++fpsWindowCaptures;
+                            std::lock_guard lock(stats->mutex);
+                            stats->captureFrames++;
+                            stats->captureSeconds += captureSec;
+                            stats->staticThrottled = false;
+                        } else if (valid) {
+                            std::lock_guard lock(stats->mutex);
+                            stats->staticThrottled = true;
                         }
                         valid |= changed;
 
+                        if (now - fpsWindowStart >= std::chrono::milliseconds(500)) {
+                            const double winSec = std::chrono::duration<double>(now - fpsWindowStart).count();
+                            if (winSec > 0.05) {
+                                std::lock_guard lock(stats->mutex);
+                                stats->captureFpsActual = static_cast<double>(fpsWindowCaptures) / winSec;
+                                stats->encodeFpsActual = static_cast<double>(fpsWindowEncodes) / winSec;
+                            }
+                            fpsWindowStart = now;
+                            fpsWindowCaptures = 0;
+                            fpsWindowEncodes = 0;
+                        }
+                        if (now - lastMemSample >= std::chrono::seconds(2)) {
+                            lastMemSample = now;
+                            const uint64_t ram = queryProcessWorkingSetBytes();
+                            const uint64_t vram = queryGpuVramBytes(desktop->device());
+                            std::lock_guard lock(stats->mutex);
+                            stats->processRamBytes = ram;
+                            stats->gpuVramBytes = vram;
+                        }
+
                         bool encoded = false;
-                        // Resend a still frame on a fast post-motion settle burst, then every 250 ms.
-                        if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
+                        // Resend a still frame on a fast post-motion settle burst, then idle interval (instant full-FPS recovery on motion).
+                        if (valid && (changed || kfPending || now - lastSent >= stillInterval(curProfile))) {
                             const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
                             if (encoder && (fps > openedFps || fps * 2 < openedFps || encoderForCpuInput != desktop->isSoftwareCapture())) {
@@ -389,9 +447,10 @@ VideoPipeline::VideoPipeline(Display display,
                             if (!encoder) {
                                 encoder = desktop->texture()
                                     ? selectEncoder(desktop->texture(), currentDisplay.vendor, codec,
-                                                    fps, rate, implementation, failed, &encErr, h264Profile, desktop->isHdrOutput())
+                                                    fps, rate, implementation, failed, &encErr, h264Profile, desktop->isHdrOutput(), curProfile)
                                     : selectNv12Encoder(desktop->width(), desktop->height(), codec,
-                                                        fps, rate, implementation, failed, &encErr, h264Profile);
+                                                        fps, rate, implementation, failed, &encErr, h264Profile, curProfile);
+                                lastAppliedProfile = curProfile;
                                 if (!encoder && desktop->isHdrOutput()) {
                                     hdrFallback = true;
                                     recreateRequested = true;
@@ -416,14 +475,25 @@ VideoPipeline::VideoPipeline(Display display,
                                     stats->error.clear();
                                     stats->errorCode.clear();
                                 }
-                            } else if (appliedBitrate != rate) {
-                                encoder->setBitrate(rate);
-                                appliedBitrate = rate;
-                                std::lock_guard lock(stats->mutex);
-                                stats->targetBitrate = rate;
+                            } else {
+                                if (appliedBitrate != rate) {
+                                    encoder->setBitrate(rate);
+                                    appliedBitrate = rate;
+                                    std::lock_guard lock(stats->mutex);
+                                    stats->targetBitrate = rate;
+                                }
+                                if (curProfile != lastAppliedProfile) {
+                                    encoder->setPerfProfile(curProfile);
+                                    lastAppliedProfile = curProfile;
+                                }
                             }
 
-                            if (encOk) {
+                            if (encOk && encoder && perf::shouldDropStaleFrame(encoder->pendingOutputCount(), key, curProfile)) {
+                                // Drop stale non-keyframe instead of building encoder queue latency.
+                                std::lock_guard lock(stats->mutex);
+                                stats->framesDroppedStale++;
+                                encOk = true;
+                            } else if (encOk) {
                                 const double rawUs = static_cast<double>(
                                     std::chrono::duration_cast<std::chrono::microseconds>(now - epoch).count());
                                 const double stepUs = 1000000.0 / static_cast<double>(fps);
@@ -444,6 +514,7 @@ VideoPipeline::VideoPipeline(Display display,
                                     ? encoder->encode(desktop->texture(), rtpTs90k, key, &encErr, isStaticSettle)
                                     : encoder->encodeNv12(desktop->nv12Data(), rtpTs90k, key, &encErr, isStaticSettle);
                                 if (encOk) {
+                                    ++fpsWindowEncodes;
                                     const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - epoch).count();
                                     if (encoderWatchdog.recordSubmitAndCheckStalled(
                                             nowMs, encoderPackets.load(std::memory_order_acquire))) {
@@ -487,7 +558,8 @@ VideoPipeline::VideoPipeline(Display display,
                         if (encoded) {
                             const auto afterEncode = std::chrono::steady_clock::now();
                             if (nativeRate && changed) {
-                                const auto guardInterval = (frameInterval * 3) / 4;
+                                // Use half-interval guard so 60/90/120 Hz monitors do not skip alternate VSyncs.
+                                const auto guardInterval = frameInterval / 2;
                                 next = std::max(now + guardInterval, afterEncode);
                             } else {
                                 const bool resync = (lastPacedFps != fps) ||
@@ -598,6 +670,10 @@ VideoPipeline::~VideoPipeline() {
 
 void VideoPipeline::setTargetBitrate(int bps) {
     targetBitrate_.store(std::max(300000, bps), std::memory_order_relaxed);
+}
+
+void VideoPipeline::setPerfProfile(perf::PerfProfile profile) {
+    perfProfile_.store(static_cast<uint8_t>(profile), std::memory_order_release);
 }
 
 bool VideoPipeline::switchDisplay(Display nextDisplay) {

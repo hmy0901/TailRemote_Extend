@@ -45,6 +45,7 @@ bool Rtc::ensureHevcSupported() {
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
                  Input::InputSink inputSink, void* inputSinkCtx)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
+      cursorBounds_(display_.bounds),
       fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
       lastTargetBitrate_(std::min(kDefaultBweStartBps, std::max(kMinBitrateBps, maxBitrate))),
@@ -52,9 +53,10 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     double width = display_.bounds.right - display_.bounds.left;
     double height = display_.bounds.bottom - display_.bounds.top;
     stats->captureFps.store(fps, std::memory_order_relaxed);
+    stats->perfProfile.store(static_cast<uint8_t>(perfProfile_), std::memory_order_relaxed);
     stats->showCursor.store(showCursor, std::memory_order_relaxed);
     stats->maxBitrate = maxBitrate;
-    startBitrate_ = std::clamp(int(width * height * fps * 0.06), 1500000, 16000000);
+    startBitrate_ = perf::resolveStartBitrateBps(static_cast<int>(width), static_cast<int>(height), fps, perfProfile_);
 
     tailrtc_config_t cfg{};
     cfg.user_data = this;
@@ -78,10 +80,12 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
         timerPeriodActive_ = true;
     }
     http::globalTransferPacer().sessionStarted();
+    startCursorTracker();
 }
 
 Session::~Session() {
     closeSession();
+    stopCursorTracker();
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
@@ -149,6 +153,7 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
     auto* self = static_cast<Session*>(ud);
     if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
+    self->cursorForceSend_.store(true, std::memory_order_release);
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
@@ -218,9 +223,18 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
             vf.is_keyframe = p.key ? 1 : 0;
             tailrtc_send_video_frame_ex(transport_, &vf);
         },
-        [this](RECT b) { input_.setBounds(b); },
+        [this](RECT b) {
+            input_.setBounds(b);
+            {
+                std::lock_guard lock(cursorBoundsMutex_);
+                cursorBounds_ = b;
+            }
+            cursorForceSend_.store(true, std::memory_order_release);
+        },
         [this] { closeSession(); },
         [this](bool embedded) {
+            cursorEmbedded_.store(embedded, std::memory_order_release);
+            cursorForceSend_.store(true, std::memory_order_release);
             const uint8_t frame[2] = {0x10u, embedded ? uint8_t{1} : uint8_t{0}};
             sendBinary(frame, sizeof(frame));
         },
@@ -236,9 +250,99 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
         hdr);
     std::lock_guard lock(videoMutex_);
     video_ = std::move(pipeline);
+    video_->setPerfProfile(perfProfile_);
     if (hasTransportTarget_) {
         const int cap = std::max(kMinBitrateBps, maxBitrateLimit_);
         video_->setTargetBitrate(std::clamp(lastTargetBitrate_, kMinBitrateBps, cap));
+    }
+}
+
+void Session::startCursorTracker() {
+    if (cursorThread_.joinable()) return;
+    cursorThread_ = std::jthread([this](std::stop_token stop) {
+        cursor::CursorPublishTracker tracker;
+        const char* lastShape = nullptr;
+        HCURSOR cachedCursor = nullptr;
+        int cachedHotX = 0;
+        int cachedHotY = 0;
+        bool cachedHasHotspot = false;
+        uint64_t lastMoveMs = 0;
+        bool wasDcOpen = false;
+
+        while (!stop.stop_requested() && !closed_.load(std::memory_order_acquire)) {
+            const bool isOpen = dcOpen_.load(std::memory_order_acquire);
+            if (!isOpen) {
+                wasDcOpen = false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
+            const bool justOpened = !wasDcOpen;
+            wasDcOpen = true;
+            const uint64_t nowMs = GetTickCount64();
+
+            CURSORINFO ci{sizeof(ci)};
+            if (GetCursorInfo(&ci)) {
+                if (ci.hCursor != cachedCursor) {
+                    cachedCursor = ci.hCursor;
+                    cachedHotX = 0;
+                    cachedHotY = 0;
+                    cachedHasHotspot = false;
+                    if (ci.hCursor) {
+                        ICONINFO ii{};
+                        if (GetIconInfo(ci.hCursor, &ii)) {
+                            cachedHotX = static_cast<int>(ii.xHotspot);
+                            cachedHotY = static_cast<int>(ii.yHotspot);
+                            cachedHasHotspot = true;
+                            if (ii.hbmMask) DeleteObject(ii.hbmMask);
+                            if (ii.hbmColor) DeleteObject(ii.hbmColor);
+                        }
+                    }
+                }
+                RECT bounds{};
+                {
+                    std::lock_guard lock(cursorBoundsMutex_);
+                    bounds = cursorBounds_;
+                }
+                const bool showing = (ci.flags & CURSOR_SHOWING) != 0;
+                const bool embedded = cursorEmbedded_.load(std::memory_order_acquire) ||
+                                      stats->showCursor.load(std::memory_order_relaxed);
+                const auto candidate = cursor::computeCursorStateForBounds(
+                    ci.ptScreenPos.x, ci.ptScreenPos.y, showing, embedded,
+                    bounds.left, bounds.top, bounds.right, bounds.bottom,
+                    cachedHotX, cachedHotY, cachedHasHotspot);
+                const bool forced = cursorForceSend_.exchange(false, std::memory_order_acq_rel) || justOpened;
+                if (forced || !tracker.initialized || !tracker.last.samePayload(candidate)) {
+                    lastMoveMs = nowMs;
+                }
+                if (tracker.shouldPublish(candidate, nowMs, forced, 2000ULL)) {
+                    const auto stamped = tracker.commit(candidate, nowMs);
+                    uint8_t packet[cursor::kCursorStatePacketSize]{};
+                    const size_t n = cursor::encodeCursorState(stamped, packet);
+                    sendBinary(packet, n);
+                }
+
+                const char* shape = querySystemCursorShape();
+                if (shape && (forced || shape != lastShape)) {
+                    lastShape = shape;
+                    const size_t slen = std::min<size_t>(std::strlen(shape), 255u);
+                    std::vector<uint8_t> frame(2u + slen);
+                    frame[0] = 0x11u;
+                    frame[1] = static_cast<uint8_t>(slen);
+                    if (slen > 0) std::memcpy(frame.data() + 2, shape, slen);
+                    sendBinary(frame);
+                }
+            }
+
+            const int sleepMs = (lastMoveMs != 0 && nowMs >= lastMoveMs && (nowMs - lastMoveMs) < 250ULL) ? 8 : 20;
+            std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+        }
+    });
+}
+
+void Session::stopCursorTracker() {
+    if (cursorThread_.joinable()) {
+        cursorThread_.request_stop();
+        cursorThread_.join();
     }
 }
 
@@ -337,7 +441,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         const int nativeH = std::max(2, static_cast<int>(std::max<LONG>(0, display_.bounds.bottom - display_.bounds.top)));
         const PixelSize fitted = fittedPixelSize(nativeW, nativeH, fps_, fitPolicy_.limits,
                                                  fitPolicy_.maxWidth, fitPolicy_.maxHeight);
-        startBitrate_ = std::clamp(int(double(fitted.width) * double(fitted.height) * fps_ * 0.06), 1500000, 16000000);
+        startBitrate_ = perf::resolveStartBitrateBps(fitted.width, fitted.height, fps_, perfProfile_);
         const bool hdrPipeline = wantMain10 &&
                                  negotiatedCodec_ == TAILRTC_CODEC_H265 &&
                                  st.negotiated_h265_profile_id == 2;
@@ -395,22 +499,38 @@ void Session::configureStream(int fps, int cap) {
 }
 
 bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err,
-                           std::optional<bool> paused) {
+                           std::optional<bool> paused, std::optional<perf::PerfProfile> profile) {
     std::lock_guard lock(negotiation_);
     if (!rateConfigured_) {
         if (err) *err = "Stream is not ready";
         return false;
     }
-    if (showCursor) stats->showCursor.store(*showCursor, std::memory_order_relaxed);
+    if (showCursor) {
+        stats->showCursor.store(*showCursor, std::memory_order_relaxed);
+        cursorForceSend_.store(true, std::memory_order_release);
+    }
+    if (profile && *profile != perfProfile_) {
+        perfProfile_ = *profile;
+        stats->perfProfile.store(static_cast<uint8_t>(perfProfile_), std::memory_order_release);
+        std::lock_guard vlock(videoMutex_);
+        if (video_) video_->setPerfProfile(perfProfile_);
+    }
     if (paused) {
         const bool prev = stats->paused.exchange(*paused, std::memory_order_acq_rel);
         if (prev && !*paused) {
             stats->forceKeyFrame.store(true, std::memory_order_release);
+            cursorForceSend_.store(true, std::memory_order_release);
         }
     }
     const int nextFps = fps.value_or(fps_), nextCap = cap.value_or(maxBitrate_);
     if (fps_ != nextFps || maxBitrate_ != nextCap) configureStream(nextFps, nextCap);
     return true;
+}
+
+tailrtc_stats_t Session::transportStats() const {
+    tailrtc_stats_t st{};
+    if (transport_) tailrtc_get_stats(transport_, &st);
+    return st;
 }
 
 void Session::releaseInputs() {
@@ -467,6 +587,11 @@ bool Session::switchDisplay(Display display, std::optional<int> fps, std::option
         displayId_ = display_.id;
     }
     input_.setBounds(display_.bounds);
+    {
+        std::lock_guard lock(cursorBoundsMutex_);
+        cursorBounds_ = display_.bounds;
+    }
+    cursorForceSend_.store(true, std::memory_order_release);
     return true;
 }
 

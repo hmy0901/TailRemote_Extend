@@ -1,6 +1,7 @@
 #pragma once
 #include "media/CaptureFit.h"
 #include "media/Encoder.h"
+#include "PerformancePolicy.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -20,7 +21,16 @@ struct StreamStats {
     std::string error;
     std::string errorCode;
     int frames = 0, targetBitrate = 0;
+    int captureFrames = 0;
+    int framesDroppedStale = 0;
+    double captureSeconds = 0;
+    double captureFpsActual = 0;
+    double encodeFpsActual = 0;
+    uint64_t processRamBytes = 0;
+    uint64_t gpuVramBytes = 0;
+    bool staticThrottled = false;
     std::atomic_int captureFps{60};
+    std::atomic<uint8_t> perfProfile{static_cast<uint8_t>(perf::PerfProfile::Balanced)};
     std::atomic_bool showCursor{false};
     std::atomic_bool forceKeyFrame{false};
     std::atomic_bool paused{false};
@@ -49,11 +59,13 @@ public:
     ~VideoPipeline();
 
     void setTargetBitrate(int bps);
+    void setPerfProfile(perf::PerfProfile profile);
     int targetBitrate() const { return targetBitrate_.load(std::memory_order_relaxed); }
     bool switchDisplay(Display nextDisplay);
 
 private:
     std::atomic_int targetBitrate_{4000000};
+    std::atomic<uint8_t> perfProfile_{static_cast<uint8_t>(perf::PerfProfile::Balanced)};
     std::mutex switchMutex_;
     std::condition_variable switchCv_;
     std::optional<Display> pendingDisplay_;

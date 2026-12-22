@@ -33,6 +33,7 @@ struct Display {
 };
 
 std::vector<Display> displays(std::string* err = nullptr);
+const char* querySystemCursorShape();
 std::string formatHr(HRESULT result, const char* operation);
 inline bool setHrError(HRESULT result, const char* operation, std::string* err) {
     if (SUCCEEDED(result)) return true;
@@ -49,7 +50,8 @@ public:
                                            bool hdrOutput = false);
     ~Desktop();
     // Acquires and converts on the same D3D11 device.
-    CaptureResult captureFrame(unsigned timeout, bool showCursor = false, std::string* err = nullptr);
+    CaptureResult captureFrame(unsigned timeout, bool showCursor = false, std::string* err = nullptr,
+                               int targetFps = 60, int gdiMinIntervalMs = 16);
     bool capture(unsigned timeout, bool showCursor = false, std::string* err = nullptr) {
         return captureFrame(timeout, showCursor, err) == CaptureResult::Frame;
     }
@@ -88,11 +90,13 @@ private:
     void resetCachedCaptureState();
     bool tryEnableSecureGdiFallback(bool allowed, const DesktopSyncState& sync,
                                     HRESULT fallbackHr, const char* fallbackOp, std::string* err);
-    CaptureResult captureSecureGdi(unsigned timeout, bool showCursor, std::string* err);
+    CaptureResult captureSecureGdi(unsigned timeout, bool showCursor, std::string* err,
+                                   int targetFps = 60, int gdiMinIntervalMs = 16);
     bool initSoftwareGdiFallback(std::string* err, bool recoverable);
     bool ensureSoftwareGdiSurface(UINT width, UINT height);
     void releaseSoftwareGdi();
-    CaptureResult captureSoftwareGdi(unsigned timeout, bool showCursor, std::string* err);
+    CaptureResult captureSoftwareGdi(unsigned timeout, bool showCursor, std::string* err,
+                                     int targetFps = 60, int gdiMinIntervalMs = 16);
     bool initNv12Shader();
     bool initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err);
     ID3D11ShaderResourceView* resolveSourceSrv(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc,

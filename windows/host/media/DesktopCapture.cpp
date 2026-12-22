@@ -5,7 +5,6 @@
 #include "WgcTrayBridge.h"
 
 namespace tv {
-namespace {
 const char* querySystemCursorShape() {
     struct Entry { HCURSOR handle; const char* css; };
     static const Entry kCursors[] = {
@@ -38,7 +37,6 @@ const char* querySystemCursorShape() {
     }
     return "default";
 }
-} // namespace
 
 bool Desktop::isSecureDesktopActive() {
     HDESK input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
@@ -92,10 +90,11 @@ void Desktop::resetCachedCaptureState() {
     lastShowCursor_ = false;
 }
 
-CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::string* err) {
+CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::string* err,
+                                     int targetFps, int gdiMinIntervalMs) {
     cursorShape_ = querySystemCursorShape();
     if (softwareGdiFallback_) {
-        return captureSoftwareGdi(timeout, showCursor, err);
+        return captureSoftwareGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
     }
     bool secureActive = isSecureDesktopActive();
     if (monitorCapture_) {
@@ -128,7 +127,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                 }
             }
         } else if (gdiSecureFallback_) {
-            return captureSecureGdi(timeout, showCursor, err);
+            return captureSecureGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
         }
     }
     bool sizeMismatch = false;
@@ -234,7 +233,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                     if (tryEnableSecureGdiFallback(
                             shouldActivateSecureGdiFallback(kind, graceExpired, sync.attachedToInput && sync.isSecure),
                             sync, dupHr, dupOp, err)) {
-                        return captureSecureGdi(timeout, showCursor, err);
+                        return captureSecureGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
                     }
                     return CaptureResult::Error;
                 }
@@ -243,7 +242,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                 const bool graceExpired = now >= fallbackDupDeadline_;
                 if (shouldFallbackBeforeWgcRetry(monitorCapture_, false, kind, graceExpired)) {
                     if (initSoftwareGdiFallback(err, true)) {
-                        return captureSoftwareGdi(timeout, showCursor, err);
+                        return captureSoftwareGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
                     }
                     return CaptureResult::Error;
                 }
@@ -254,7 +253,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                 }
                 if (shouldFallbackToSoftwareGdiOnDupError(monitorCapture_, false, kind, graceExpired)) {
                     if (initSoftwareGdiFallback(err, true)) {
-                        return captureSoftwareGdi(timeout, showCursor, err);
+                        return captureSoftwareGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
                     }
                     return CaptureResult::Error;
                 }
@@ -284,7 +283,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                 if (tryEnableSecureGdiFallback(
                         shouldFallbackFromSecureTimeout(received_, true, sync.attachedToInput && sync.isSecure),
                         sync, DXGI_ERROR_WAIT_TIMEOUT, "Acquire first secure desktop frame", err)) {
-                    return captureSecureGdi(timeout, showCursor, err);
+                    return captureSecureGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
                 }
                 return CaptureResult::Error;
             }
@@ -323,7 +322,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
             fallbackDupDeadline_ = startDeadlineOnce(fallbackDupDeadline_, now, kDesktopFallbackGraceMs);
             if (shouldFallbackToSoftwareGdiOnFirstFrameTimeout(monitorCapture_, false, received_, now >= fallbackDupDeadline_)) {
                 if (initSoftwareGdiFallback(err, true)) {
-                    return captureSoftwareGdi(timeout, showCursor, err);
+                    return captureSoftwareGdi(timeout, showCursor, err, targetFps, gdiMinIntervalMs);
                 }
                 return CaptureResult::Error;
             }
