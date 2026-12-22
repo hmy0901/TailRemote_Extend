@@ -263,6 +263,10 @@ jobs:
           cp TEST_REPORT.md release-artifacts/TEST_REPORT.md || true
           cp PERFORMANCE_ANALYSIS.md release-artifacts/PERFORMANCE_ANALYSIS.md || true
           cp HARDWARE_TEST_GUIDE.md release-artifacts/HARDWARE_TEST_GUIDE.md || true
+          if [[ -d release-artifacts/screenshots ]]; then
+            cp release-artifacts/screenshots/*.png release-artifacts/ || true
+            rm -rf release-artifacts/screenshots
+          fi
 
       - name: Publish GitHub Release
         env:
@@ -275,10 +279,11 @@ jobs:
           fi
           NOTES_FILE="$(mktemp)"
           python3 scripts/extract-changelog.py "${{ needs.meta.outputs.version }}" > "$NOTES_FILE" 2>/dev/null || echo "TailRemote_Extend v${{ needs.meta.outputs.version }}" > "$NOTES_FILE"
+          mapfile -t ASSETS < <(find release-artifacts -maxdepth 1 -type f | sort)
           if gh release view "${{ needs.meta.outputs.tag }}" >/dev/null 2>&1; then
-            gh release upload "${{ needs.meta.outputs.tag }}" release-artifacts/* --clobber
+            gh release upload "${{ needs.meta.outputs.tag }}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${{ needs.meta.outputs.tag }}" release-artifacts/* \
+            gh release create "${{ needs.meta.outputs.tag }}" "${ASSETS[@]}" \
               --title "TailRemote_Extend ${{ needs.meta.outputs.tag }}" \
               --notes-file "$NOTES_FILE" \
               $PRE_FLAG
