@@ -3,6 +3,35 @@
 All notable changes to TailRemote_Extend (forked from LewisOrton/tailremote) are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v0.1.0-beta.2 (2026-12-22)
+
+> **Pre-release (Beta Channel) - Real-Hardware Verification Pending**: See `PERFORMANCE_ANALYSIS.md`, `TEST_REPORT.md`, and `HARDWARE_TEST_GUIDE.md` for full diagnostics and physical hardware checklist.
+
+### Highlights
+- **Cursor Synchronization (Video-FPS-Independent)**:
+  - Fixed viewer cursor stuck at center `(0.5, 0.5)` by adding binary opcode `0x17` (`shared/CursorProtocol.h`) and a dedicated Windows Host cursor tracker thread (~120 Hz moving, 20 ms idle, 2 s heartbeat) independent of video FPS.
+  - Added `web/cursor-sync.js` reconciling low-latency local pointer prediction with authoritative Windows host coordinates across single-display, multi-display (`displayToWorkspacePoint` with negative coords, mixed DPI, 0/90/180/270 deg rotation, 25-400% zoom/pan), and Desktop Native Mode (zero double cursor).
+  - Decoded `0x10`/`0x11`/`0x17` on every tile PeerConnection in `multi-session.js`.
+- **15 FPS / 28ms Root-Cause Fixes & Diagnostics**:
+  - Removed hard-coded 33 ms software GDI cap (`DesktopGdi.cpp`), changed native-rate pacing guard from 3/4 to 1/2 interval (`RtcMedia.cpp`), requested 60 Hz+ refresh when attaching MttVDD (`VirtualDisplay.cpp`), added profile-tuned VBV/QualityVsSpeed and stale-frame drop cap (`shared/PerformancePolicy.h`, `Encoder.cpp`).
+  - Fixed jitter buffer controller resetting to browser default (~50 ms) on 3-15 ms LAN/tailnet RTT (`web/codec.js`) and wired it to every tile stream in `multi-session.js`; removed hard-coded 60 FPS cap in All-Displays mode.
+  - Added `Auto / 30 / 60 / 90 / 120 FPS` targets and `Low Latency / Balanced / Quality` profiles.
+  - Added Android `hardwareAccelerated="true"`, `LAYER_TYPE_HARDWARE`, high refresh rate `preferredDisplayModeId` selection (Galaxy Tab S9 120 Hz), and real PSS/codec diagnostics bridge.
+  - Upgraded Diagnostics HUD & Panel (Capture/Encode/Receive/Decode/Render FPS, RTT explicitly labeled != E2E, Jitter Buffer ms, Decode ms/f, partial pipeline sum, Drops/Loss, Bitrate, HW accel, Tailscale Direct/DERP/LAN, Host RAM/VRAM, Android PSS).
+
+- **Three Operation Modes** (`web/input-modes.js`, no proprietary protocols/assets):
+  - **RDP Mode** (absolute touch, long-press right click, single-finger drag, double-tap, S Pen hover/barrel).
+  - **TeamViewer Mode** (relative touch, zero jump on lift, sensitivity/accel/follow-cursor, double-tap-drag).
+  - **Desktop Native Mode** (physical mouse/keyboard, hover/buttons/wheel, capture mode with customizable release hotkey `Ctrl+Alt+Pause`, shortcut fallbacks, clipboard privacy policy).
+  - Dynamic `pointerType` auto-detection, instant mode switching without reconnecting, and customizable Floating Action Toolbar (L/M/R, Scroll, Keyboard, Pan, Win, Alt+Tab, Esc, drag, size S/M/L, opacity).
+- **Lightweight Windows Native Viewer** (`windows/viewer/`):
+  - Win32 + C++20 + system WebView2 viewer (zero Electron/Flutter, independent of Host), Tailscale/LAN HTTPS allowlist, favorites/history, `F11` fullscreen, foreground-gated `WH_KEYBOARD_LL` capture hook, WebView2 missing-runtime guidance, and shared ECDSA P-256 updater policy.
+- **Auto-Update Continuity**:
+  - Bumped Windows Host/Viewer to `0.1.0-beta.2` and Android `versionCode` to `10002` with identical package ID and permanent signing key for direct in-place `beta.1 -> beta.2` updates.
+  - Extended `update-manifest.json` generation to include optional Windows Native Viewer artifacts.
+
+---
+
 ## v0.1.0-beta.1 (2026-12-22)
 
 > **Pre-release (Beta Channel) - Real-Hardware Verification Pending**: Automated Debian, Android (unit test, lint, signed release APK), and Windows x64 CI builds/tests have passed, while physical Windows GPU/MttVDD/DPI and physical Android device (Galaxy Tab S9 / S25 Ultra / DeX / S Pen) tests remain unverified on hardware. See `TEST_REPORT.md` for the full real-hardware verification checklist.

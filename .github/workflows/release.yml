@@ -59,12 +59,18 @@ jobs:
           python3 scripts/minify-web.py --check
           node --test tests/*.test.mjs
 
-      - name: Run portable C++20 VDD ownership & updater policy tests
+      - name: Run portable C++20 policy & protocol tests
         run: |
           g++ -std=c++20 -Wall -Wextra -Werror -pthread windows/tests/test_vdd_ownership.cpp -o /tmp/test_vdd_ownership
           /tmp/test_vdd_ownership
           g++ -std=c++20 -Wall -Wextra -Werror windows/tests/test_updater_extend.cpp -o /tmp/test_updater_extend
           /tmp/test_updater_extend
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_cursor_protocol.cpp -o /tmp/test_cursor_protocol
+          /tmp/test_cursor_protocol
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_perf_profile.cpp -o /tmp/test_perf_profile
+          /tmp/test_perf_profile
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_viewer_config.cpp -o /tmp/test_viewer_config
+          /tmp/test_viewer_config
 
   build-windows:
     name: Build & Test Windows x64 (Setup + Portable)
@@ -94,12 +100,44 @@ jobs:
           if (-not (Test-Path -LiteralPath $resolved)) { throw "Pinned esbuild binary not found" }
           "ESBUILD_PATH=$resolved" >> $env:GITHUB_ENV
 
+      - name: Fetch pinned Microsoft.Web.WebView2 SDK (1.0.2903.40)
+        id: wv2
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\WebView2"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $nupkg = "$dir\wv2.zip"
+          try {
+            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40' -OutFile $nupkg -UseBasicParsing
+            Expand-Archive -Path $nupkg -DestinationPath $dir -Force
+            if (Test-Path -LiteralPath "$dir\build\native\include\WebView2.h") {
+              "dir=$dir" >> $env:GITHUB_OUTPUT
+              Write-Host "Prepared WebView2 SDK at $dir"
+            } else {
+              Write-Warning "WebView2.h not found after unpack; building viewer shell without WebView2 headers."
+              "dir=" >> $env:GITHUB_OUTPUT
+            }
+          } catch {
+            Write-Warning "Could not download WebView2 SDK: $_"
+            "dir=" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Build Windows x64 binaries and tests
         id: build
         shell: pwsh
         run: |
           $cache = "$env:RUNNER_TEMP\TailRemoteBuild"
-          $out = (& ./windows/build.ps1 -Architecture x64 -Version "${{ needs.meta.outputs.version }}" -Cache "$cache" -UnitTests -HttpTests | Select-Object -Last 1)
+          $buildParams = @{
+            Architecture = 'x64'
+            Version = "${{ needs.meta.outputs.version }}"
+            Cache = "$cache"
+            UnitTests = $true
+            HttpTests = $true
+          }
+          if ("${{ steps.wv2.outputs.dir }}") {
+            $buildParams['WebView2Dir'] = "${{ steps.wv2.outputs.dir }}"
+          }
+          $out = (& ./windows/build.ps1 @buildParams | Select-Object -Last 1)
           "out_dir=$out" >> $env:GITHUB_OUTPUT
           "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
           "cache=$cache" >> $env:GITHUB_OUTPUT
@@ -113,10 +151,16 @@ jobs:
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
 
-      - name: Package Windows x64 Setup.exe and Portable.zip
+      - name: Package Windows x64 Setup.exe, Portable.zip, and Native Viewer
         shell: pwsh
         run: |
           ./windows/release.ps1 -Architecture x64 -Version "${{ needs.meta.outputs.version }}" -Cache "${{ steps.build.outputs.cache }}" -SkipBuild
+          $viewerExe = Join-Path "${{ steps.build.outputs.out_dir }}" 'TailRemoteViewer.exe'
+          if (Test-Path -LiteralPath $viewerExe) {
+            $viewerZip = "dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-viewer-x64.zip"
+            Compress-Archive -Path $viewerExe, 'LICENSE', 'THIRD_PARTY_LICENSES.md' -DestinationPath $viewerZip -Force
+            Write-Host "Packaged Windows Native Viewer: $viewerZip"
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -125,6 +169,7 @@ jobs:
           path: |
             dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-x64.zip
             dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
+            dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-viewer-x64.zip
           if-no-files-found: error
 
   build-android:
@@ -165,7 +210,7 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
             export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
           fi
-          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease -PversionName="${{ needs.meta.outputs.version }}"
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease -PversionName="${{ needs.meta.outputs.version }}" -PversionCode=10002
           mkdir -p ../dist
           if [[ -f app/build/outputs/apk/release/app-release.apk ]]; then
             cp app/build/outputs/apk/release/app-release.apk "../dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-android-release.apk"
@@ -217,6 +262,8 @@ jobs:
             --notes-file "$NOTES_FILE" \
             --require-sign
           cp TEST_REPORT.md release-artifacts/TEST_REPORT.md || true
+          cp PERFORMANCE_ANALYSIS.md release-artifacts/PERFORMANCE_ANALYSIS.md || true
+          cp HARDWARE_TEST_GUIDE.md release-artifacts/HARDWARE_TEST_GUIDE.md || true
 
       - name: Publish GitHub Release
         env:

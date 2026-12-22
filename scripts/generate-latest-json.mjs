@@ -63,6 +63,8 @@ const files = existsSync(artifactsDir) ? readdirSync(artifactsDir).sort() : [];
 const matchers = [
   ['windows-x64-setup', (f) => /^TailRemote(?:_Extend)?-.*-windows-x64-setup\.exe$/i.test(f)],
   ['windows-x64', (f) => /^TailRemote(?:_Extend)?-.*-windows-x64\.zip$/i.test(f)],
+  ['windows-viewer-x64-setup', (f) => /^TailRemote_Extend-.*-windows-viewer-x64-setup\.exe$/i.test(f)],
+  ['windows-viewer-x64', (f) => /^TailRemote_Extend-.*-windows-viewer-x64\.zip$/i.test(f)],
   ['android-apk', (f) => /^TailRemote_Extend-.*\.apk$/i.test(f)],
 ];
 

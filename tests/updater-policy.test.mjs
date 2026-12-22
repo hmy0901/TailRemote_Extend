@@ -74,3 +74,13 @@ test('ECDSA P-256 signature verification rejects tampered manifest, wrong key, a
   const corruptedSha = createHash('sha256').update('corrupted-binary').digest('hex');
   assert.notEqual(corruptedSha, expectedSha);
 });
+
+test('beta.1 -> beta.2 upgrade compatibility: Beta upgrades, Stable ignores, no downgrade', () => {
+  const releases = [
+    { tag_name: 'v0.1.0-beta.1', prerelease: true, draft: false },
+    { tag_name: 'v0.1.0-beta.2', prerelease: true, draft: false },
+  ];
+  assert.equal(selectBestRelease(releases, '0.1.0-beta.1', 'beta')?.tag_name, 'v0.1.0-beta.2');
+  assert.equal(selectBestRelease(releases, '0.1.0-beta.1', 'stable'), null);
+  assert.equal(selectBestRelease(releases, '0.1.0-beta.2', 'beta'), null);
+});

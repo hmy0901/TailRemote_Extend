@@ -125,6 +125,22 @@ int main() {
     testChannelSelectionAndNoDowngrade();
     testUrlAllowlistRejectsUpstreamAndHttp();
     testDerSignatureDecodeToRaw64();
+
+    // Explicit beta.1 -> beta.2 upgrade compatibility checks
+    {
+        CHECK(isNewerSemVer("0.1.0-beta.2", "0.1.0-beta.1"));
+        CHECK(!isNewerSemVer("0.1.0-beta.1", "0.1.0-beta.2"));
+        std::vector<ReleaseCandidate> rels;
+        rels.push_back({"v0.1.0-beta.1", "0.1.0-beta.1", "beta1", "", "", "", false, true});
+        rels.push_back({"v0.1.0-beta.2", "0.1.0-beta.2", "beta2", "", "", "", false, true});
+        auto betaPick = selectBestRelease(rels, "0.1.0-beta.1", UpdateChannel::Beta);
+        CHECK(betaPick.has_value() && betaPick->version == "0.1.0-beta.2");
+        auto stablePick = selectBestRelease(rels, "0.1.0-beta.1", UpdateChannel::Stable);
+        CHECK(!stablePick.has_value());
+        auto noDowngrade = selectBestRelease(rels, "0.1.0-beta.2", UpdateChannel::Beta);
+        CHECK(!noDowngrade.has_value());
+    }
+
     std::printf("test_updater_extend: %d checks passed\n", g_checks);
     return 0;
 }

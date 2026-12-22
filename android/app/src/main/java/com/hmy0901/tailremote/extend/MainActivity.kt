@@ -93,6 +93,7 @@ class MainActivity : AppCompatActivity() {
             "v${BuildConfig.VERSION_NAME} · $signingLabel · AGPL-3.0"
 
         configureWebView()
+        preferHighRefreshDisplayMode()
         bindHomeControls()
         registerNetworkRecovery()
 
@@ -135,6 +136,7 @@ class MainActivity : AppCompatActivity() {
         settings.setSupportMultipleWindows(false)
         settings.safeBrowsingEnabled = true
 
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.addJavascriptInterface(TrustedJsBridge(), "TailRemoteExtendAndroid")
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -503,6 +505,23 @@ class MainActivity : AppCompatActivity() {
         connectErrorText.visibility = View.VISIBLE
     }
 
+    private fun preferHighRefreshDisplayMode() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return
+        try {
+            val currentDisplay = display ?: return
+            val bestMode = currentDisplay.supportedModes
+                .filter { it.physicalWidth == currentDisplay.mode.physicalWidth && it.physicalHeight == currentDisplay.mode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentDisplay.mode.refreshRate) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
+        } catch (_: Exception) {
+            // Keep default system display mode if device disallows refresh override.
+        }
+    }
+
     private fun openExternalBrowser(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -604,6 +623,35 @@ class MainActivity : AppCompatActivity() {
                 true
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun getDeviceMemoryJson(): String {
+            if (!isAuthorizedOrigin()) return "{}"
+            return try {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                val memInfo = android.app.ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val dbg = android.os.Debug.MemoryInfo()
+                android.os.Debug.getMemoryInfo(dbg)
+                val totalPssMb = dbg.totalPss / 1024.0
+                val availMb = memInfo.availMem / (1024.0 * 1024.0)
+                val lowMem = memInfo.lowMemory
+                """{"appTotalPssMB":${"%.1f".format(java.util.Locale.US, totalPssMb)},"availSysMB":${"%.1f".format(java.util.Locale.US, availMb)},"lowMemory":$lowMem}"""
+            } catch (_: Exception) {
+                "{}"
+            }
+        }
+
+        @JavascriptInterface
+        fun getCodecDiagnosticsJson(): String {
+            if (!isAuthorizedOrigin()) return "{}"
+            return try {
+                val diag = WebRtcCodecDiagnostics.inspect()
+                """{"h264HwDecoders":${diag.h264HardwareDecoders},"hevcHwDecoders":${diag.hevcHardwareDecoders},"maxConcurrentH264":${diag.maxConcurrentH264},"maxConcurrentHevc":${diag.maxConcurrentHevc},"dual1080p60Ready":${diag.dual1080p60LikelyHardware}}"""
+            } catch (_: Exception) {
+                "{}"
             }
         }
     }

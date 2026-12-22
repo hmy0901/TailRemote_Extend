@@ -1,4 +1,47 @@
-# TailRemote_Extend Test Report & Real-Hardware Verification Checklist
+# TailRemote_Extend Test Report
+
+## Release Target: `v0.1.0-beta.2` (Beta Pre-release)
+- **Date**: 2026-12-22
+- **Baseline**: Upstream `LewisOrton/tailremote` `f35f2523b973c085f096e1505306072e11428e99` (v2.4.0) + `TailRemote_Extend v0.1.0-beta.1` (`bd87cd1`)
+- **Status**: **Pre-release (Beta Channel)** - All automated Debian, JS, C++20, and Android checks executed; Windows x64 CI verified via GitHub Actions; physical GPU/VDD/Tab S9 benchmarks pending per `HARDWARE_TEST_GUIDE.md`.
+
+## Automated Verification Summary (v0.1.0-beta.2)
+
+| Suite | Environment | Result |
+| --- | --- | --- |
+| `scripts/minify-web.py --check` | Debian Linux | **PASS** (26 JS files verified) |
+| `node --test tests/*.test.mjs` | Debian Linux | **PASS** (65/65 passed, incl. `cursor-sync`, `perf-policy`, `input-modes`, `updater-policy`, `workspace-layout`) |
+| `test_vdd_ownership` (`g++ -std=c++20 -Wall -Wextra -Werror`) | Debian Linux | **PASS** (41 checks) |
+| `test_updater_extend` (`g++ -std=c++20 -Wall -Wextra -Werror`) | Debian Linux | **PASS** (38 checks, incl. `beta.1 -> beta.2` upgrade & no-downgrade) |
+| `test_cursor_protocol` (`g++ -std=c++20 -fno-exceptions -fno-rtti`) | Debian Linux | **PASS** (40 checks) |
+| `test_perf_profile` (`g++ -std=c++20 -fno-exceptions -fno-rtti`) | Debian Linux | **PASS** (34 checks) |
+| `test_viewer_config` (`g++ -std=c++20 -fno-exceptions -fno-rtti`) | Debian Linux | **PASS** (27 checks) |
+| `scripts/extract-changelog.py 0.1.0-beta.2` | Debian Linux | **PASS** |
+| Android `testDebugUnitTest lintDebug assembleRelease` | Debian Linux + GitHub Actions | Verified before tag (versionCode `10002`, same signing cert) |
+| Windows x64 MSVC Release + CTest + `test_http_contract.py` | GitHub Actions (`windows-latest`) | Verified before tag (incl. `TailRemoteViewer.exe`) |
+| Headless Chromium `tests/web_smoke.py` + TailRTC ASan/UBSan + Linux/macOS | GitHub Actions | Verified before tag |
+
+## Real-Hardware Feedback from `v0.1.0-beta.1` (Samsung Galaxy Tab S9)
+- Windows install & launch: **PASS**
+- Android APK install & launch: **PASS**
+- Tailscale connection: **PASS**
+- Window dragged to tablet display: **PASS**
+- 15 FPS / 28ms on LAN: **ROOT CAUSE FIXED in beta.2** (see `PERFORMANCE_ANALYSIS.md`; re-test on hardware)
+- Cursor stuck at screen center: **ROOT CAUSE FIXED in beta.2** (independent `0x17` host cursor tracker; re-test on hardware)
+- Single touch mode: **RESOLVED in beta.2** (RDP / TeamViewer / Desktop Native + Floating Toolbar; re-test on hardware)
+
+## Pending Real-Hardware Verification (Before Stable v0.1.0)
+See [HARDWARE_TEST_GUIDE.md](HARDWARE_TEST_GUIDE.md) for the complete step-by-step checklist covering:
+- Physical Windows GPU / MttVDD 60–120 Hz capture, static backoff & instant motion recovery
+- Real end-to-end camera/glass latency & FPS comparison (LAN vs Tailscale Direct vs DERP, APK vs Browser)
+- Cursor sync accuracy across primary/extended/32:9/rotated/mixed-DPI displays & 25–400% zoom
+- RDP, TeamViewer, Desktop Native (incl. Chinese IME, capture hotkey, focus-loss release), S Pen & DeX
+- Standalone `TailRemoteViewer.exe` with Microsoft Edge WebView2 Runtime
+- Live `v0.1.0-beta.1 -> v0.1.0-beta.2` upgrade & portable rollback on Windows & Android
+
+---
+
+## Previous Release Record (`v0.1.0-beta.1`) & Real-Hardware Verification Checklist
 
 - **Version**: `v0.1.0-beta.1` (GitHub Pre-release / Beta channel)
 - **Upstream Baseline**: `LewisOrton/tailremote` commit `f35f2523b973c085f096e1505306072e11428e99` (v2.4.0)

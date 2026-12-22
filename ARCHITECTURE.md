@@ -1,4 +1,18 @@
-# TailRemote_Extend Architecture
+## v0.1.0-beta.2 Additions
+- **Video-FPS-Independent Cursor Sync (`shared/CursorProtocol.h`, `web/cursor-sync.js`)**:
+  - Dedicated `Session::cursorThread_` polls `GetCursorInfo` + cached `GetIconInfo` hotspot (~120 Hz active, 20 ms idle, 2 s heartbeat) and transmits binary opcode `0x17` + `0x11` over the reliable DataChannel independent of video frame rate.
+  - Client controller reconciles low-latency local pointer prediction (`clamp(rttMs + 30, 45, 140)` ms) with authoritative host coordinates, handles off-screen hiding on single-display view, maps active monitor coordinates via `displayToWorkspacePoint` on stitched All-Displays workspaces, and suppresses duplicate cursors in Desktop Native Mode.
+- **Performance Profiles & Telemetry (`shared/PerformancePolicy.h`, `web/codec.js`, `web/panel-stream.js`)**:
+  - Profiles (`low-latency`, `balanced`, `quality`) tune encoder VBV (`bitrate/8|4|2`), `QualityVsSpeed`, stale-frame drop limits (`1|2|3`, never dropping keyframes), dynamic GDI fallback intervals, and client WebRTC jitter buffer targets (never resetting to `null` ~50 ms default on fast LAN/tailnet links).
+  - Full diagnostics surface Capture/Encode/Receive/Decode/Render FPS, RTT (explicitly distinct from E2E), Jitter Buffer ms, Decode ms/f, partial pipeline breakdown, Drops/Loss, Bitrate, HW accel, Tailscale Direct/DERP/LAN, Host RAM/VRAM, and Android PSS.
+- **Operation Modes & Floating Toolbar (`web/input-modes.js`)**:
+  - RDP Absolute Touch (with S Pen hover & barrel), TeamViewer Relative Touch (no jump on lift, sensitivity/accel/follow-cursor), Desktop Native Mode (capture mode + customizable release hotkey, shortcut fallbacks, clipboard privacy policy), dynamic `pointerType` auto-detection, and customizable Floating Action Toolbar.
+- **Lightweight Windows Native Viewer (`windows/viewer/`)**:
+  - Pure Win32 + C++20 + system WebView2 (`TailRemoteViewer.exe`) independent from Host service, with Tailscale/LAN HTTPS allowlist, favorites/history, `F11` fullscreen, foreground-gated `WH_KEYBOARD_LL` capture hook, and WebView2 missing-runtime guidance.
+
+---
+
+## Core Architecture (v0.1.0-beta.1)
 
 TailRemote_Extend is a fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) licensed under **AGPL-3.0**, preserving its lightweight native C/C++ Windows host, zero-dependency TailRTC WebRTC stack, and modular Web Viewer while adding:
 
