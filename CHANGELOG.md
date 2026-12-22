@@ -3,6 +3,30 @@
 All notable changes to TailRemote_Extend (forked from LewisOrton/tailremote) are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v0.2.0-alpha.1 (2026-12-22)
+
+> **Native Architecture Rewrite (`rewrite/native` Pre-release - Alpha)**: Completely removes WebView (Android) and WebView2 (Windows Viewer) in favor of truly native GPU-rendered clients while preserving the mature Windows Host (MttVDD, WGC/DXGI, MF HW encoder, TailRTC server, ECDSA P-256 updater). Physical Windows GPU, MttVDD, and Android hardware validation remain **待實測**.
+
+### Highlights
+- **True Native Android App (`com.hmy0901.tailremote.extend`, `versionCode=20001`)**:
+  - Removed `androidx.webkit:webkit` and ALL `WebView` / `JavascriptInterface` code (enforced by Gradle `verifyNoWebView` task).
+  - Powered by native `io.github.webrtc-sdk:android:150.7871.10` (hardware `MediaCodec` H.265/H.264 decoding via shared `EglBase`, low-latency Opus audio, SCTP DataChannels `"input"` reliable + `"mouse"` unordered `maxRetransmits=0`).
+  - Dedicated OpenGL ES 3.0 multi-display GPU compositor (`MultiDisplayGlView.kt`) synced to `Choreographer` VSync (60/90/120 Hz): zero-copy `samplerExternalOES` + I420 rendering, 32:9 horizontal / vertical / actual negative-coord / custom stitching, 25-400% GPU zoom/pan, and 120 Hz cursor overlay.
+  - Native bilingual (`繁體中文` / `English`) UI with collapsible/dockable floating toolbar exposing Display Switch (`主螢幕`/`延伸`/`指定`/`全部`/`+VDD`), Touch Mode (`RDP`↔`TeamViewer`), Layout (`32:9`/`垂直`/`拓撲`), Zoom (`−`/`%`/`+`/`適應`/`1:1`/`平移`), Performance (`Auto/30/60/90/120`, `低延遲/平衡/畫質`, `HUD`), Virtual Keyboard + Shortcuts (`Esc`/`Tab`/`Win`/`Alt+Tab`/`Ctrl+Alt+Del (SAS)`/`剪貼簿`), Fullscreen, and Disconnect.
+- **True Native Windows Viewer (`windows/viewer/`, `TailRemoteViewer.exe`)**:
+  - Removed WebView2 completely (`dumpbin /dependents` verified in CI).
+  - Built on pure Win32 + C++20 (`-fno-exceptions -fno-rtti`) + new native C11 `tailrtc_client` + Media Foundation DXVA/D3D11VA hardware H.265/H.264 decoder (with SW fallback) + Direct3D 11 multi-display NV12→RGB BT.709 GPU compositor + Direct2D/DirectWrite bilingual (`繁體中文` / `English`) UI + WASAPI/MF Opus audio + CNG ECDSA P-256 auto-updater with `.bak` rollback.
+  - Supports native mouse/keyboard/IME (`WM_IME_COMPOSITION`→`0x07`), `WM_POINTER*` touch, foreground-gated `WH_KEYBOARD_LL` capture hook (`Ctrl+Alt+Pause` release), `Ctrl+Alt+End`→`"sas"`, `Ctrl+V` paste on Home screen, `viewer.json` persistence, and `--render-screenshots <dir>` offscreen D3D11 WARP PNG export.
+- **Shared Native Core & TailRTC Client (`shared/`, `tailrtc/`)**:
+  - Added header-only C++20 `shared/WorkspaceLayout.h` and `shared/InputModes.h` (matching Android Kotlin `WorkspaceLayoutEngine.kt` & `NativeInputController.kt`).
+  - Added pure C11 WebRTC client (`tailrtc/include/tailrtc_client.h`, `tailrtc/src/tailrtc_client.c`, `tailrtc/src/rtp_depacketizer.c`) supporting H.264 (STAP-A/FU-A) & H.265 (AP/FU), parameter-set caching, NACK/RTX reorder window (25 ms max wait), DTLS 1.2 client with SHA-256 fingerprint verification, and SCTP/DCEP `"input"` + `"mouse"`.
+  - Added DataChannel latency ping-pong opcode `0x18` (`shared/CursorProtocol.h`, `windows/host/rtc/Session.cpp`) to cleanly distinguish Network RTT from pipeline E2E latency.
+- **LAN Direct Signaling & Security Preservation**:
+  - Native clients support Tailscale HTTPS (`*.ts.net` / `100.64.0.0/10` / `fd7a:115c:a1e0::/48`), LAN HTTPS, and explicitly user-confirmed LAN Direct HTTP passcode auth while sending mandatory `Origin` headers on `POST`/`DELETE`, enforcing strict TLS on HTTPS, and keeping DTLS-SRTP media encryption mandatory.
+  - Stable channel ignores `0.2.0-alpha.1`; Beta/Alpha channel offers upgrade from `0.1.0-beta.2` using identical Android Package ID and permanent signing certificate.
+
+---
+
 ## v0.1.0-beta.2 (2026-12-22)
 
 > **Pre-release (Beta Channel) - Real-Hardware Verification Pending**: See `PERFORMANCE_ANALYSIS.md`, `TEST_REPORT.md`, and `HARDWARE_TEST_GUIDE.md` for full diagnostics and physical hardware checklist.

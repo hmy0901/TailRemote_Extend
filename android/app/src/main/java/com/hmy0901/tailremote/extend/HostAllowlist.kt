@@ -4,16 +4,17 @@ import java.net.URI
 import java.util.Locale
 
 /**
- * Strict WebView host allowlist for TailRemote_Extend.
+ * Strict host allowlist for TailRemote_Extend Native Android client.
  *
- * Allows ONLY HTTPS origins matching:
- *  - Tailscale MagicDNS (*.ts.net)
- *  - Tailscale CGNAT IPv4 (100.64.0.0/10)
- *  - Tailscale ULA IPv6 (fd7a:115c:a1e0::/48)
- *  - Explicitly user-approved RFC 1918 private LAN HTTPS hosts
+ * Allows:
+ *  - HTTPS origins on Tailscale MagicDNS (*.ts.net), CGNAT IPv4 (100.64.0.0/10),
+ *    or ULA IPv6 (fd7a:115c:a1e0::/48)
+ *  - HTTPS origins on explicitly user-approved RFC 1918 private LAN hosts
+ *  - HTTP signaling ONLY on explicitly user-approved RFC 1918 private LAN Direct hosts
+ *    (which require passcode authentication and always encrypt media via WebRTC DTLS-SRTP)
  *
  * Rejects file://, content://, javascript:, intent://, credentials in URL,
- * cleartext HTTP, and arbitrary external origins.
+ * cleartext HTTP on Tailscale or public hosts, and arbitrary external origins.
  */
 object HostAllowlist {
 
@@ -21,6 +22,8 @@ object HostAllowlist {
         val allowed: Boolean,
         val normalizedUrl: String = "",
         val originKey: String = "",
+        val isHttps: Boolean = true,
+        val requiresPasscode: Boolean = false,
         val reason: String = ""
     )
 
@@ -32,16 +35,25 @@ object HostAllowlist {
         if (trimmed.isEmpty()) {
             return ValidationResult(false, reason = "Host URL is empty.")
         }
-        val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        val lowerTrim = trimmed.lowercase(Locale.US)
+        if (lowerTrim.startsWith("file:") || lowerTrim.startsWith("content:") ||
+            lowerTrim.startsWith("javascript:") || lowerTrim.startsWith("intent:") ||
+            lowerTrim.startsWith("data:")
+        ) {
+            return ValidationResult(false, reason = "Unsupported URL scheme.")
+        }
+
+        val hasExplicitScheme = trimmed.contains("://")
+        val withScheme = if (hasExplicitScheme) trimmed else "https://$trimmed"
         val uri = try {
             URI(withScheme)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return ValidationResult(false, reason = "Malformed URL.")
         }
 
         val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
-        if (scheme != "https") {
-            return ValidationResult(false, reason = "Only HTTPS connections are permitted.")
+        if (scheme != "https" && scheme != "http") {
+            return ValidationResult(false, reason = "Only HTTPS (or approved private LAN Direct HTTP) is permitted.")
         }
         if (!uri.rawUserInfo.isNullOrEmpty()) {
             return ValidationResult(false, reason = "Embedded URL credentials are not permitted.")
@@ -55,26 +67,53 @@ object HostAllowlist {
             return ValidationResult(false, reason = "Invalid port number.")
         }
 
-        val trusted = isTailscaleMagicDns(rawHost) ||
-            isTailscaleIpv4(rawHost) ||
-            isTailscaleIpv6(rawHost) ||
-            (isPrivateLanIpv4(rawHost) && approvedLanHosts.any { it.equals(rawHost, ignoreCase = true) })
+        val isTs = isTailscaleHost(rawHost)
+        val isLan = isPrivateLanIpv4(rawHost)
+        val lanApproved = isLan && approvedLanHosts.any { it.equals(rawHost, ignoreCase = true) }
 
-        if (!trusted) {
-            return ValidationResult(
-                false,
-                reason = "Host '$rawHost' is not a trusted Tailscale (*.ts.net / 100.64.0.0/10 / fd7a:115c:a1e0::/48) or approved private LAN HTTPS host."
-            )
+        if (scheme == "http") {
+            if (!isLan || isTs) {
+                return ValidationResult(
+                    false,
+                    reason = "Plaintext HTTP is only permitted for explicitly approved private LAN Direct hosts."
+                )
+            }
+            if (!lanApproved) {
+                return ValidationResult(
+                    false,
+                    reason = "Private LAN host '$rawHost' requires explicit user confirmation."
+                )
+            }
+        } else {
+            if (!isTs && !lanApproved) {
+                return ValidationResult(
+                    false,
+                    reason = "Host '$rawHost' is not a trusted Tailscale (*.ts.net / 100.64.0.0/10 / fd7a:115c:a1e0::/48) or approved private LAN host."
+                )
+            }
         }
 
-        val effectivePort = if (port == -1 && isTailscaleHost(rawHost) && !trimmed.contains("://")) 7443 else port
+        val isHttps = scheme == "https"
+        val effectivePort = when {
+            port != -1 -> port
+            !hasExplicitScheme && isTs -> 7443
+            isHttps -> 443
+            else -> 17582
+        }
         val hostPart = if (rawHost.contains(':') && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
-        val portPart = if (effectivePort > 0 && effectivePort != 443) ":$effectivePort" else ""
+        val defaultPort = if (isHttps) 443 else 80
+        val portPart = if (effectivePort != defaultPort) ":$effectivePort" else ""
         val pathPart = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
         val queryPart = uri.rawQuery?.let { "?$it" } ?: ""
-        val originKey = "https://$hostPart$portPart"
+        val originKey = "$scheme://$hostPart$portPart"
         val normalized = "$originKey$pathPart$queryPart"
-        return ValidationResult(true, normalizedUrl = normalized, originKey = originKey)
+        return ValidationResult(
+            allowed = true,
+            normalizedUrl = normalized,
+            originKey = originKey,
+            isHttps = isHttps,
+            requiresPasscode = isLan && !isTs
+        )
     }
 
     fun isSameTrustedOrigin(url: String?, expectedOriginKey: String?): Boolean {
@@ -84,12 +123,14 @@ object HostAllowlist {
         } catch (_: Exception) {
             return false
         }
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme != "https" && scheme != "http") return false
         if (!uri.rawUserInfo.isNullOrEmpty()) return false
         val rawHost = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
         val hostPart = if (rawHost.contains(':') && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
-        val portPart = if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""
-        val origin = "https://$hostPart$portPart"
+        val defaultPort = if (scheme == "https") 443 else 80
+        val portPart = if (uri.port > 0 && uri.port != defaultPort) ":${uri.port}" else ""
+        val origin = "$scheme://$hostPart$portPart"
         return origin.equals(expectedOriginKey, ignoreCase = true)
     }
 
@@ -105,7 +146,6 @@ object HostAllowlist {
 
     fun isTailscaleIpv4(host: String): Boolean {
         val parts = parseIpv4(host) ?: return false
-        // 100.64.0.0/10 => 100.64.0.0 .. 100.127.255.255
         return parts[0] == 100 && parts[1] in 64..127
     }
 
@@ -120,6 +160,7 @@ object HostAllowlist {
             10 -> true
             172 -> parts[1] in 16..31
             192 -> parts[1] == 168
+            127 -> true
             else -> false
         }
     }

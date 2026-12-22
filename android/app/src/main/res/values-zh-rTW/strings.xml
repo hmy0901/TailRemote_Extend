@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TailRemote_Extend</string>
+    <string name="home_subtitle_fmt">v%1$s · 原生 WebRTC + GLES3 · AGPL-3.0</string>
+    <string name="connect_hint">my-pc.tailnet.ts.net:7443 或 http://192.168.1.50:17582</string>
+    <string name="btn_connect">立即連線</string>
+    <string name="btn_tailscale">開啟 Tailscale</string>
+    <string name="btn_codec_diag">硬體解碼診斷</string>
+    <string name="section_hosts">收藏主機與連線紀錄</string>
+    <string name="section_settings">偏好設定與自動更新</string>
+    <string name="chk_keep_screen_on">串流期間保持螢幕常亮</string>
+    <string name="chk_auto_extend">連線後自動建立延伸螢幕</string>
+    <string name="chk_auto_reconnect">網路恢復時自動重連</string>
+    <string name="chk_auto_download">自動下載已驗證更新</string>
+    <string name="btn_check_update">檢查更新</string>
+    <string name="btn_install_update">下載並驗證安裝</string>
+    <string name="btn_releases">版本紀錄</string>
+    <string name="btn_source">原始碼</string>
+    <string name="btn_lang_toggle">EN / 繁中</string>
+</resources>

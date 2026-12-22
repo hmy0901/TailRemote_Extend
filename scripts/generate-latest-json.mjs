@@ -88,7 +88,7 @@ for (const [platformKey, match] of matchers) {
 }
 
 if (!args['allow-partial']) {
-  const requiredKeys = ['windows-x64-setup', 'windows-x64', 'android-apk'];
+  const requiredKeys = ['windows-x64-setup', 'windows-x64', 'windows-viewer-x64', 'android-apk'];
   const missing = requiredKeys.filter((k) => !platforms[k]);
   if (missing.length) {
     throw new Error('Missing release platform artifacts: ' + missing.join(', '));

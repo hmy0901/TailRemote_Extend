@@ -49,7 +49,6 @@ inline bool parseIpv4(std::string_view host, std::array<uint8_t, 4>& out) noexce
 inline bool isTailscaleIpv4(std::string_view host) noexcept {
     std::array<uint8_t, 4> ip{};
     if (!parseIpv4(host, ip)) return false;
-    // Tailscale CGNAT: 100.64.0.0/10
     return ip[0] == 100u && (ip[1] >= 64u && ip[1] <= 127u);
 }
 
@@ -59,7 +58,7 @@ inline bool isPrivateLanIpv4(std::string_view host) noexcept {
     if (ip[0] == 10u) return true;
     if (ip[0] == 172u && ip[1] >= 16u && ip[1] <= 31u) return true;
     if (ip[0] == 192u && ip[1] == 168u) return true;
-    if (ip[0] == 127u) return true; // loopback for local diagnostics
+    if (ip[0] == 127u) return true;
     return false;
 }
 
@@ -87,34 +86,58 @@ struct ParsedUrl {
     int port = 443;
     std::string path = "/";
     std::string originKey;
+    bool isHttps = true;
+    bool requiresPasscode = false;
     bool valid = false;
 };
 
-inline ParsedUrl parseViewerUrl(std::string_view rawInput, bool allowPrivateLanHttps = true) {
+// Allows:
+//  - Tailscale HTTPS (*.ts.net, 100.64.0.0/10, fd7a:115c:a1e0::/48)
+//  - Private LAN HTTPS (RFC 1918 / loopback)
+//  - Private LAN Direct HTTP (RFC 1918 / loopback) when allowPrivateLanHttp is true (passcode + DTLS-SRTP)
+// Strictly rejects file://, javascript:, data:, content:, public HTTP, and userinfo URLs.
+inline ParsedUrl parseViewerUrl(std::string_view rawInput,
+                                bool allowPrivateLanHttps = true,
+                                bool allowPrivateLanHttp = false) {
     ParsedUrl out{};
     std::string s = trimAscii(rawInput);
     if (s.empty()) return out;
-    // Block dangerous schemes explicitly.
+
     const std::string low = toLowerAscii(s);
     if (low.starts_with("file:") || low.starts_with("javascript:") ||
         low.starts_with("data:") || low.starts_with("content:") || low.starts_with("about:")) {
         return out;
     }
-    if (low.starts_with("http://")) {
-        return out; // Require HTTPS everywhere (no plaintext credentials or stream signaling).
-    }
-    if (!low.starts_with("https://")) {
+
+    const bool explicitHttp = low.starts_with("http://");
+    const bool explicitHttps = low.starts_with("https://");
+    if (explicitHttp) {
+        if (!allowPrivateLanHttp) return out;
+        out.scheme = "http";
+        out.isHttps = false;
+        out.port = 80;
+    } else if (explicitHttps) {
+        out.scheme = "https";
+        out.isHttps = true;
+        out.port = 443;
+    } else {
+        out.scheme = "https";
+        out.isHttps = true;
+        out.port = 7443;
         s = "https://" + s;
     }
+
     const size_t afterScheme = s.find("://");
     if (afterScheme == std::string::npos) return out;
-    out.scheme = "https";
     const size_t authStart = afterScheme + 3;
-    size_t pathStart = s.find('/', authStart);
-    std::string authority = (pathStart == std::string::npos) ? s.substr(authStart) : s.substr(authStart, pathStart - authStart);
+    const size_t pathStart = s.find('/', authStart);
+    const std::string authority = (pathStart == std::string::npos)
+        ? s.substr(authStart)
+        : s.substr(authStart, pathStart - authStart);
     out.path = (pathStart == std::string::npos) ? "/" : s.substr(pathStart);
-    if (authority.empty() || authority.find('@') != std::string::npos) return out; // reject userinfo phishing
+    if (authority.empty() || authority.find('@') != std::string::npos) return out;
 
+    bool hasExplicitPort = false;
     if (authority.front() == '[') {
         const size_t close = authority.find(']');
         if (close == std::string::npos) return out;
@@ -131,6 +154,7 @@ inline ParsedUrl parseViewerUrl(std::string_view rawInput, bool allowPrivateLanH
             }
             if (p <= 0) return out;
             out.port = p;
+            hasExplicitPort = true;
         }
     } else {
         const size_t colon = authority.rfind(':');
@@ -146,25 +170,35 @@ inline ParsedUrl parseViewerUrl(std::string_view rawInput, bool allowPrivateLanH
             }
             if (p <= 0) return out;
             out.port = p;
+            hasExplicitPort = true;
         } else {
             out.host = toLowerAscii(authority);
         }
     }
 
-    const bool trusted = isTailscaleMagicDns(out.host) ||
-                         isTailscaleIpv4(out.host) ||
-                         isTailscaleIpv6(out.host) ||
-                         (allowPrivateLanHttps && isPrivateLanIpv4(out.host));
-    if (!trusted) return out;
+    const bool isTs = isTailscaleMagicDns(out.host) || isTailscaleIpv4(out.host) || isTailscaleIpv6(out.host);
+    const bool isLan = isPrivateLanIpv4(out.host);
 
-    out.originKey = "https://" + out.host + ":" + std::to_string(out.port);
+    if (!out.isHttps) {
+        // Plain HTTP signaling is allowed ONLY for explicit private LAN Direct hosts (never Tailscale or public).
+        if (!isLan || isTs) return out;
+        out.requiresPasscode = true;
+    } else {
+        if (!isTs && !(allowPrivateLanHttps && isLan)) return out;
+        if (!explicitHttps && !hasExplicitPort && isLan) out.port = 443;
+        if (!explicitHttps && !hasExplicitPort && isTs) out.port = 7443;
+        if (isLan && !isTs) out.requiresPasscode = true;
+    }
+
+    out.originKey = out.scheme + "://" + out.host + ":" + std::to_string(out.port);
     out.valid = true;
     return out;
 }
 
-inline bool isSameOriginUrl(std::string_view url, std::string_view activeOriginKey, bool allowPrivateLanHttps = true) {
+inline bool isSameOriginUrl(std::string_view url, std::string_view activeOriginKey,
+                            bool allowPrivateLanHttps = true, bool allowPrivateLanHttp = false) {
     if (activeOriginKey.empty()) return false;
-    const ParsedUrl p = parseViewerUrl(url, allowPrivateLanHttps);
+    const ParsedUrl p = parseViewerUrl(url, allowPrivateLanHttps, allowPrivateLanHttp);
     return p.valid && p.originKey == activeOriginKey;
 }
 
@@ -182,7 +216,7 @@ inline HotkeySpec parseReleaseHotkey(std::string_view spec) {
     out.vk = 0;
     size_t pos = 0;
     while (pos <= spec.size()) {
-        size_t plus = spec.find('+', pos);
+        const size_t plus = spec.find('+', pos);
         const std::string token = toLowerAscii(trimAscii(
             plus == std::string_view::npos ? spec.substr(pos) : spec.substr(pos, plus - pos)));
         if (token == "ctrl" || token == "control") out.ctrl = true;
@@ -204,7 +238,7 @@ inline HotkeySpec parseReleaseHotkey(std::string_view spec) {
     if (out.vk == 0) {
         out.ctrl = true;
         out.alt = true;
-        out.vk = 0x13u; // safe default Ctrl+Alt+Pause
+        out.vk = 0x13u;
     }
     return out;
 }
@@ -226,9 +260,21 @@ struct SavedHost {
 
 struct ViewerConfig {
     std::vector<SavedHost> hosts;
-    std::string updateChannel = "beta"; // "stable" | "beta"
+    std::string clientId;
+    std::string language = "zh-TW";       // "zh-TW" | "en"
+    std::string updateChannel = "beta";   // "stable" | "beta"
     bool autoDownloadUpdates = false;
     bool allowPrivateLanHttps = true;
+    bool allowPrivateLanHttp = true;
+    bool autoExtendOnConnect = true;
+    int preferredFps = 60;                // 0=Auto, 30, 60, 90, 120
+    std::string perfProfile = "low-latency"; // "low-latency" | "balanced" | "quality"
+    bool preferH265 = true;
+    std::string touchMode = "rdp";        // "desktop" | "rdp" | "teamviewer"
+    float tvSensitivity = 1.15f;
+    bool tvAccel = true;
+    bool tvFollowCursor = true;
+    std::string toolbarDock = "top";      // "top" | "bottom" | "left" | "right"
     std::string releaseCaptureHotkey = "Ctrl+Alt+Pause";
 
     void addOrTouchHost(const std::string& url, const std::string& label = "", bool favorite = false) {
@@ -255,6 +301,15 @@ struct ViewerConfig {
             }
         }
         return false;
+    }
+
+    void removeHost(const std::string& url) {
+        for (auto it = hosts.begin(); it != hosts.end(); ++it) {
+            if (it->url == url) {
+                hosts.erase(it);
+                return;
+            }
+        }
     }
 };
 

@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - develop
+      - rewrite/native
     paths:
       - 'windows/**'
       - 'tailrtc/**'
@@ -18,6 +19,7 @@ on:
     branches:
       - main
       - develop
+      - rewrite/native
     paths:
       - 'windows/**'
       - 'tailrtc/**'
@@ -90,28 +92,6 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "cache=$env:RUNNER_TEMP\TailRemoteBuild" >> $env:GITHUB_OUTPUT
 
-      - name: Fetch pinned Microsoft.Web.WebView2 SDK (1.0.2903.40)
-        id: wv2
-        shell: pwsh
-        run: |
-          $dir = "$env:RUNNER_TEMP\WebView2"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $nupkg = "$dir\wv2.zip"
-          try {
-            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40' -OutFile $nupkg -UseBasicParsing
-            Expand-Archive -Path $nupkg -DestinationPath $dir -Force
-            if (Test-Path -LiteralPath "$dir\build\native\include\WebView2.h") {
-              "dir=$dir" >> $env:GITHUB_OUTPUT
-              Write-Host "Prepared WebView2 SDK at $dir"
-            } else {
-              Write-Warning "WebView2.h not found after unpack; building viewer shell without WebView2 headers."
-              "dir=" >> $env:GITHUB_OUTPUT
-            }
-          } catch {
-            Write-Warning "Could not download WebView2 SDK: $_"
-            "dir=" >> $env:GITHUB_OUTPUT
-          }
-
       - name: Build Windows x64 binaries and tests
         id: build
         shell: pwsh
@@ -123,15 +103,35 @@ jobs:
             UnitTests = $true
             HttpTests = $true
           }
-          if ("${{ steps.wv2.outputs.dir }}") {
-            $buildParams['WebView2Dir'] = "${{ steps.wv2.outputs.dir }}"
-          }
           $out = (& ./windows/build.ps1 @buildParams | Select-Object -Last 1)
           if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemote.exe'))) {
             throw "TailRemote.exe not found in $out"
           }
+          if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemoteViewer.exe'))) {
+            throw "TailRemoteViewer.exe not found in $out"
+          }
           "out_dir=$out" >> $env:GITHUB_OUTPUT
           "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
+
+      - name: Verify TailRemoteViewer.exe has zero WebView2 dependency and render screenshots
+        shell: pwsh
+        run: |
+          $viewerExe = Join-Path "${{ steps.build.outputs.out_dir }}" 'TailRemoteViewer.exe'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path -LiteralPath $vswhere) {
+            $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+            if ($dumpbin) {
+              $imports = (& $dumpbin /dependents $viewerExe | Out-String)
+              if ($imports -match 'WebView2') {
+                throw "TailRemoteViewer.exe unexpectedly depends on WebView2!`n$imports"
+              }
+              Write-Host "Verified zero WebView2 dependency in TailRemoteViewer.exe"
+            }
+          }
+          New-Item -ItemType Directory -Force 'dist/screenshots' | Out-Null
+          & $viewerExe --render-screenshots "$PWD\dist\screenshots"
+          if ($LASTEXITCODE -ne 0) { throw "TailRemoteViewer.exe --render-screenshots failed ($LASTEXITCODE)" }
+          Get-ChildItem 'dist/screenshots' | Format-Table Name, Length
 
       - name: Run Windows unit and HTTP contract tests
         shell: pwsh
@@ -163,4 +163,5 @@ jobs:
             dist/TailRemote_Extend-${{ steps.meta.outputs.version }}-windows-x64.zip
             dist/TailRemote_Extend-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
             dist/TailRemote_Extend-${{ steps.meta.outputs.version }}-windows-viewer-x64.zip
+            dist/screenshots/*.png
           if-no-files-found: error

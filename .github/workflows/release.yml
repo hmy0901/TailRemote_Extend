@@ -71,6 +71,10 @@ jobs:
           /tmp/test_perf_profile
           g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_viewer_config.cpp -o /tmp/test_viewer_config
           /tmp/test_viewer_config
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_workspace_layout.cpp -o /tmp/test_workspace_layout
+          /tmp/test_workspace_layout
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_input_modes.cpp -o /tmp/test_input_modes
+          /tmp/test_input_modes
 
   build-windows:
     name: Build & Test Windows x64 (Setup + Portable)
@@ -100,28 +104,6 @@ jobs:
           if (-not (Test-Path -LiteralPath $resolved)) { throw "Pinned esbuild binary not found" }
           "ESBUILD_PATH=$resolved" >> $env:GITHUB_ENV
 
-      - name: Fetch pinned Microsoft.Web.WebView2 SDK (1.0.2903.40)
-        id: wv2
-        shell: pwsh
-        run: |
-          $dir = "$env:RUNNER_TEMP\WebView2"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $nupkg = "$dir\wv2.zip"
-          try {
-            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40' -OutFile $nupkg -UseBasicParsing
-            Expand-Archive -Path $nupkg -DestinationPath $dir -Force
-            if (Test-Path -LiteralPath "$dir\build\native\include\WebView2.h") {
-              "dir=$dir" >> $env:GITHUB_OUTPUT
-              Write-Host "Prepared WebView2 SDK at $dir"
-            } else {
-              Write-Warning "WebView2.h not found after unpack; building viewer shell without WebView2 headers."
-              "dir=" >> $env:GITHUB_OUTPUT
-            }
-          } catch {
-            Write-Warning "Could not download WebView2 SDK: $_"
-            "dir=" >> $env:GITHUB_OUTPUT
-          }
-
       - name: Build Windows x64 binaries and tests
         id: build
         shell: pwsh
@@ -134,13 +116,26 @@ jobs:
             UnitTests = $true
             HttpTests = $true
           }
-          if ("${{ steps.wv2.outputs.dir }}") {
-            $buildParams['WebView2Dir'] = "${{ steps.wv2.outputs.dir }}"
-          }
           $out = (& ./windows/build.ps1 @buildParams | Select-Object -Last 1)
           "out_dir=$out" >> $env:GITHUB_OUTPUT
           "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
           "cache=$cache" >> $env:GITHUB_OUTPUT
+
+      - name: Verify TailRemoteViewer.exe has zero WebView2 dependency and render screenshots
+        shell: pwsh
+        run: |
+          $viewerExe = Join-Path "${{ steps.build.outputs.out_dir }}" 'TailRemoteViewer.exe'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path -LiteralPath $vswhere) {
+            $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+            if ($dumpbin) {
+              $imports = (& $dumpbin /dependents $viewerExe | Out-String)
+              if ($imports -match 'WebView2') { throw "TailRemoteViewer.exe depends on WebView2!`n$imports" }
+            }
+          }
+          New-Item -ItemType Directory -Force 'dist/screenshots' | Out-Null
+          & $viewerExe --render-screenshots "$PWD\dist\screenshots"
+          if ($LASTEXITCODE -ne 0) { throw "Screenshot render failed" }
 
       - name: Run Windows unit & HTTP contract tests
         shell: pwsh
@@ -170,6 +165,7 @@ jobs:
             dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-x64.zip
             dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
             dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-windows-viewer-x64.zip
+            dist/screenshots/*.png
           if-no-files-found: error
 
   build-android:
@@ -210,7 +206,10 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
             export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
           fi
-          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease -PversionName="${{ needs.meta.outputs.version }}" -PversionCode=10002
+          VER="${{ needs.meta.outputs.version }}"
+          VCODE=$(python3 -c 'import re,sys; v=sys.argv[1].lstrip("vV"); m=re.match(r"(\d+)\.(\d+)\.(\d+)(?:-.*?(\d+))?", v); print(int(m[1])*100000+int(m[2])*10000+int(m[3])*100+(int(m[4]) if m[4] else 99))' "$VER")
+          echo "Resolved Android versionName=${VER} versionCode=${VCODE}"
+          ./gradlew --no-daemon verifyNoWebView testDebugUnitTest lintDebug assembleRelease -PversionName="${VER}" -PversionCode="${VCODE}"
           mkdir -p ../dist
           if [[ -f app/build/outputs/apk/release/app-release.apk ]]; then
             cp app/build/outputs/apk/release/app-release.apk "../dist/TailRemote_Extend-${{ needs.meta.outputs.version }}-android-release.apk"

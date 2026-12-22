@@ -11,6 +11,10 @@ namespace tv::cursor {
 constexpr uint8_t kBinCursorState = 0x17u;
 constexpr size_t kCursorStatePacketSize = 12u;
 
+constexpr uint8_t kBinLatencyPing = 0x18u;
+constexpr size_t kLatencyPingRequestSize = 9u;
+constexpr size_t kLatencyPingResponseSize = 17u;
+
 constexpr uint8_t kCursorFlagVisible = 0x01u;
 constexpr uint8_t kCursorFlagInsideDisplay = 0x02u;
 constexpr uint8_t kCursorFlagEmbeddedInVideo = 0x04u;
@@ -157,5 +161,39 @@ struct CursorPublishTracker {
         lastSentAtMs = 0;
     }
 };
+
+inline void writeLe64(uint8_t* dst, uint64_t val) noexcept {
+    for (int i = 0; i < 8; ++i) {
+        dst[i] = static_cast<uint8_t>((val >> (i * 8)) & 0xFFu);
+    }
+}
+
+inline uint64_t readLe64(const uint8_t* src) noexcept {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) {
+        v |= static_cast<uint64_t>(src[i]) << (i * 8);
+    }
+    return v;
+}
+
+inline size_t encodeLatencyPing(uint64_t clientTsUs, uint8_t out[kLatencyPingRequestSize]) noexcept {
+    out[0] = kBinLatencyPing;
+    writeLe64(out + 1, clientTsUs);
+    return kLatencyPingRequestSize;
+}
+
+inline size_t encodeLatencyPong(uint64_t clientTsUs, uint64_t hostTsUs, uint8_t out[kLatencyPingResponseSize]) noexcept {
+    out[0] = kBinLatencyPing;
+    writeLe64(out + 1, clientTsUs);
+    writeLe64(out + 9, hostTsUs);
+    return kLatencyPingResponseSize;
+}
+
+inline bool decodeLatencyPong(const uint8_t* data, size_t len, uint64_t& clientTsUs, uint64_t& hostTsUs) noexcept {
+    if (!data || len < kLatencyPingResponseSize || data[0] != kBinLatencyPing) return false;
+    clientTsUs = readLe64(data + 1);
+    hostTsUs = readLe64(data + 9);
+    return true;
+}
 
 } // namespace tv::cursor

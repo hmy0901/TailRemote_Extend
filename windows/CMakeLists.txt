@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "0.1.0-beta.2" CACHE STRING "Release version (e.g. 0.1.0-beta.2 or v0.1.0)")
+set(TAILREMOTE_VERSION "0.2.0-alpha.1" CACHE STRING "Release version (e.g. 0.2.0-alpha.1 or v0.2.0)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
@@ -203,25 +203,36 @@ target_compile_definitions(TailRemote.Setup PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
 target_link_options(TailRemote.Setup PRIVATE /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF=10 /INCREMENTAL:NO)
 target_link_libraries(TailRemote.Setup PRIVATE kernel32 user32)
 
-option(TAILREMOTE_BUILD_VIEWER "Build lightweight Win32/WebView2 TailRemoteViewer" ON)
-set(TAILREMOTE_WEBVIEW2_DIR "" CACHE PATH "Path to unpacked Microsoft.Web.WebView2 NuGet package")
+option(TAILREMOTE_BUILD_VIEWER "Build pure native Win32/D3D11/MF/TailRTC TailRemoteViewer (zero WebView2)" ON)
 if(TAILREMOTE_BUILD_VIEWER)
-  add_executable(TailRemoteViewer WIN32 viewer/ViewerMain.cpp Packaging/Icon.rc $<TARGET_OBJECTS:noeh_stubs>)
-  tv_add_version_rc(TailRemoteViewer "TailRemote_Extend Viewer" "TailRemoteViewer" "TailRemoteViewer.exe")
-  target_include_directories(TailRemoteViewer PRIVATE viewer ../shared)
+  add_executable(TailRemoteViewer WIN32
+    viewer/ViewerMain.cpp
+    viewer/HostClient.cpp
+    viewer/VideoDecoder.cpp
+    viewer/AudioPlayer.cpp
+    viewer/D3DRenderer.cpp
+    viewer/ViewerUi.cpp
+    viewer/MultiStreamManager.cpp
+    viewer/ViewerUpdater.cpp
+    host/json/Json.cpp
+    Packaging/Icon.rc
+    $<TARGET_OBJECTS:noeh_stubs>
+  )
+  tv_add_version_rc(TailRemoteViewer "TailRemote_Extend Native Viewer" "TailRemoteViewer" "TailRemoteViewer.exe")
+  target_include_directories(TailRemoteViewer PRIVATE viewer host host/json ../shared ../tailrtc/include)
   target_compile_definitions(TailRemoteViewer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   target_compile_options(TailRemoteViewer PRIVATE /utf-8)
   if(MSVC)
     target_link_options(TailRemoteViewer PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
   endif()
-  target_link_libraries(TailRemoteViewer PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 gdi32 shell32 comctl32 winhttp bcrypt ole32 uuid)
-  if(TAILREMOTE_WEBVIEW2_DIR AND EXISTS "${TAILREMOTE_WEBVIEW2_DIR}/build/native/include/WebView2.h")
-    target_include_directories(TailRemoteViewer PRIVATE "${TAILREMOTE_WEBVIEW2_DIR}/build/native/include")
-    target_compile_definitions(TailRemoteViewer PRIVATE TAILREMOTE_HAVE_WEBVIEW2=1)
-    if(EXISTS "${TAILREMOTE_WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
-      target_link_libraries(TailRemoteViewer PRIVATE "${TAILREMOTE_WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib" advapi32 version shlwapi)
-    endif()
-  endif()
+  target_link_libraries(TailRemoteViewer PRIVATE
+    $<$<NOT:$<CONFIG:Debug>>:ucrt.lib>
+    tailrtc_client
+    d3d11 d3dcompiler dxgi d2d1 dwrite windowscodecs
+    mfplat mfuuid mf
+    ws2_32 iphlpapi winhttp bcrypt
+    user32 gdi32 shell32 advapi32 ole32 oleaut32 uuid comctl32 imm32 dwmapi shcore avrt wmcodecdspuuid
+  )
 endif()
 
 option(TAILREMOTE_HTTP_TESTS "Build isolated raw TCP HTTP contract fixture" OFF)
@@ -327,8 +338,26 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_viewer_config PRIVATE viewer ../shared)
   add_test(NAME test_viewer_config COMMAND test_viewer_config)
 
+  add_executable(test_workspace_layout tests/test_workspace_layout.cpp)
+  target_include_directories(test_workspace_layout PRIVATE ../shared)
+  add_test(NAME test_workspace_layout COMMAND test_workspace_layout)
+
+  add_executable(test_input_modes tests/test_input_modes.cpp)
+  target_include_directories(test_input_modes PRIVATE ../shared)
+  add_test(NAME test_input_modes COMMAND test_input_modes)
+
+  add_executable(test_client_e2e ../tailrtc/tests/test_client_e2e.c)
+  set_target_properties(test_client_e2e PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  target_include_directories(test_client_e2e PRIVATE ../tailrtc/include ../tailrtc/src ../tailrtc/tests)
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_peers_auth test_wgc_seh test_vdd_ownership test_updater_extend test_cursor_protocol test_perf_profile test_viewer_config)
+    target_compile_options(test_client_e2e PRIVATE /experimental:c11atomics)
+    target_compile_definitions(test_client_e2e PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+  endif()
+  target_link_libraries(test_client_e2e PRIVATE tailrtc_client)
+  add_test(NAME test_client_e2e COMMAND test_client_e2e)
+
+  if(MSVC)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_peers_auth test_wgc_seh test_vdd_ownership test_updater_extend test_cursor_protocol test_perf_profile test_viewer_config test_workspace_layout test_input_modes test_client_e2e)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

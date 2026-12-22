@@ -45,6 +45,15 @@ class HostAllowlistTest {
         )
         assertTrue(approved.allowed)
         assertEquals("https://192.168.1.50:7444", approved.originKey)
+
+        // Private LAN Direct HTTP requires explicit opt-in and always requires passcode auth.
+        assertFalse(HostAllowlist.normalizeAndValidate("http://192.168.1.50:17582").allowed)
+        val lanHttp = HostAllowlist.normalizeAndValidate(
+            "http://192.168.1.50:17582",
+            approvedLanHosts = setOf("192.168.1.50")
+        )
+        assertTrue(lanHttp.allowed && !lanHttp.isHttps && lanHttp.requiresPasscode)
+        assertEquals("http://192.168.1.50:17582", lanHttp.originKey)
     }
 
     @Test

@@ -100,4 +100,14 @@ class UpdatePolicyTest {
         assertNull(UpdatePolicy.selectBestRelease(releases, "0.1.0-beta.1", UpdatePolicy.Channel.STABLE))
         assertNull(UpdatePolicy.selectBestRelease(releases, "0.1.0-beta.2", UpdatePolicy.Channel.BETA))
     }
+
+    @Test
+    fun beta2ToAlpha020UpgradePolicy() {
+        val releases = listOf(
+            UpdatePolicy.ReleaseCandidate("v0.1.0-beta.2", "0.1.0-beta.2", "", "", "", "", draft = false, prerelease = true),
+            UpdatePolicy.ReleaseCandidate("v0.2.0-alpha.1", "0.2.0-alpha.1", "", "", "", "", draft = false, prerelease = true)
+        )
+        assertEquals("0.2.0-alpha.1", UpdatePolicy.selectBestRelease(releases, "0.1.0-beta.2", UpdatePolicy.Channel.BETA)?.version)
+        assertNull(UpdatePolicy.selectBestRelease(releases, "0.1.0-beta.2", UpdatePolicy.Channel.STABLE))
+    }
 }

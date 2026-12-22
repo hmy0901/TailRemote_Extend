@@ -1,233 +1,104 @@
 package com.hmy0901.tailremote.extend
 
-import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.Network
 import android.net.Uri
-import android.net.http.SslError
 import android.os.Bundle
-import android.view.InputDevice
-import android.view.MotionEvent
+import android.text.InputType
 import android.view.View
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
-import android.webkit.JavascriptInterface
-import android.webkit.PermissionRequest
-import android.webkit.SslErrorHandler
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.net.URI
 import java.util.concurrent.Executors
 
+/**
+ * Pure native Android launcher screen for TailRemote_Extend v0.2.0-alpha.1.
+ * ZERO WebView — validates hosts, authenticates Tailscale/LAN Direct, and launches ViewerActivity.
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var store: ConnectionStore
     private lateinit var updater: AppUpdater
-    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val bg = Executors.newSingleThreadExecutor()
 
-    private lateinit var homeContainer: View
-    private lateinit var viewerContainer: View
-    private lateinit var webView: WebView
     private lateinit var hostUrlInput: EditText
     private lateinit var connectErrorText: TextView
     private lateinit var historyContainer: LinearLayout
-    private lateinit var keepScreenOnCheckbox: CheckBox
-    private lateinit var autoDownloadCheckbox: CheckBox
     private lateinit var channelStableButton: Button
     private lateinit var channelBetaButton: Button
     private lateinit var updateStatusText: TextView
     private lateinit var installUpdateButton: Button
 
-    @Volatile
-    private var activeOriginKey: String? = null
-    @Volatile
-    private var activeStreaming: Boolean = false
     private var lastUpdateCheck: AppUpdater.UpdateCheckResult? = null
     private var downloadedUpdateFile: File? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        setContentView(R.layout.activity_main)
-
         store = ConnectionStore(this)
+        setContentView(R.layout.activity_main)
         updater = AppUpdater(this)
 
-        homeContainer = findViewById(R.id.homeContainer)
-        viewerContainer = findViewById(R.id.viewerContainer)
-        webView = findViewById(R.id.viewerWebView)
         hostUrlInput = findViewById(R.id.hostUrlInput)
         connectErrorText = findViewById(R.id.connectErrorText)
         historyContainer = findViewById(R.id.historyContainer)
-        keepScreenOnCheckbox = findViewById(R.id.keepScreenOnCheckbox)
-        autoDownloadCheckbox = findViewById(R.id.autoDownloadCheckbox)
         channelStableButton = findViewById(R.id.channelStableButton)
         channelBetaButton = findViewById(R.id.channelBetaButton)
         updateStatusText = findViewById(R.id.updateStatusText)
         installUpdateButton = findViewById(R.id.installUpdateButton)
 
-        val signingLabel = if (BuildConfig.HAS_RELEASE_SIGNING) "Release-Signed" else "Unsigned Test Build"
         findViewById<TextView>(R.id.brandSubtitle).text =
-            "v${BuildConfig.VERSION_NAME} · $signingLabel · AGPL-3.0"
+            getString(R.string.home_subtitle_fmt, BuildConfig.VERSION_NAME)
 
-        configureWebView()
-        preferHighRefreshDisplayMode()
-        bindHomeControls()
-        registerNetworkRecovery()
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (viewerContainer.visibility == View.VISIBLE) {
-                    exitViewer()
-                } else {
-                    finish()
-                }
-            }
-        })
-
+        bindControls()
         renderHistory()
         syncChannelButtons()
-        // Startup update check (non-blocking, respects selected Stable/Beta channel).
         runUpdateCheck(manual = false)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebView() {
-        val settings: WebSettings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.supportZoom()
-        settings.builtInZoomControls = false
-        settings.displayZoomControls = false
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        // Strict filesystem & bridge hardening
-        settings.allowFileAccess = false
-        settings.allowContentAccess = false
-        @Suppress("DEPRECATION")
-        settings.allowFileAccessFromFileURLs = false
-        @Suppress("DEPRECATION")
-        settings.allowUniversalAccessFromFileURLs = false
-        settings.javaScriptCanOpenWindowsAutomatically = false
-        settings.setSupportMultipleWindows(false)
-        settings.safeBrowsingEnabled = true
-
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        webView.addJavascriptInterface(TrustedJsBridge(), "TailRemoteExtendAndroid")
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                val origin = request.origin?.toString()
-                if (!HostAllowlist.isSameTrustedOrigin(origin, activeOriginKey)) {
-                    request.deny()
-                    return
-                }
-                val allowed = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
-                        it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
-                }
-                if (allowed.isNotEmpty()) {
-                    request.grant(allowed.toTypedArray())
-                } else {
-                    request.deny()
-                }
-            }
+    private fun bindControls() {
+        findViewById<CheckBox>(R.id.autoExtendCheckbox).apply {
+            isChecked = store.autoExtendOnConnect
+            setOnCheckedChangeListener { _, checked -> store.autoExtendOnConnect = checked }
+        }
+        findViewById<CheckBox>(R.id.keepScreenOnCheckbox).apply {
+            isChecked = store.keepScreenOn
+            setOnCheckedChangeListener { _, checked -> store.keepScreenOn = checked }
+        }
+        findViewById<CheckBox>(R.id.autoReconnectCheckbox).apply {
+            isChecked = store.autoReconnect
+            setOnCheckedChangeListener { _, checked -> store.autoReconnect = checked }
+        }
+        findViewById<CheckBox>(R.id.autoDownloadCheckbox).apply {
+            isChecked = store.autoDownloadUpdates
+            setOnCheckedChangeListener { _, checked -> store.autoDownloadUpdates = checked }
         }
 
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val target = request.url?.toString() ?: return true
-                if (HostAllowlist.isSameTrustedOrigin(target, activeOriginKey)) {
-                    return false
-                }
-                // Allow explicitly opening GitHub repository/release links in external browser only.
-                if (target.startsWith("https://github.com/${UpdatePolicy.UPDATE_REPO}")) {
-                    openExternalBrowser(target)
-                    return true
-                }
-                Toast.makeText(
-                    this@MainActivity,
-                    "Blocked navigation to untrusted origin.",
-                    Toast.LENGTH_SHORT
-                ).show()
-                return true
-            }
-
-            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                // SECURITY: Never bypass TLS certificate errors.
-                handler.cancel()
-                runOnUiThread {
-                    exitViewer()
-                    showConnectError("TLS certificate validation failed (${error.primaryError}). Connection refused for your security.")
-                }
-            }
-        }
-
-        // S Pen & external mouse hover/pointer passthrough cleanly inside WebView.
-        webView.setOnGenericMotionListener { _, event ->
-            val isStylusOrMouse = event.isFromSource(InputDevice.SOURCE_STYLUS) ||
-                event.isFromSource(InputDevice.SOURCE_MOUSE)
-            if (isStylusOrMouse && event.action == MotionEvent.ACTION_HOVER_MOVE) {
-                // Let WebView process native pointermove/hover events without stealing them.
-                false
-            } else {
-                false
-            }
-        }
-    }
-
-    private fun bindHomeControls() {
-        keepScreenOnCheckbox.isChecked = store.keepScreenOn
-        keepScreenOnCheckbox.setOnCheckedChangeListener { _, checked ->
-            store.keepScreenOn = checked
-            applyKeepScreenOn()
-        }
-
-        autoDownloadCheckbox.isChecked = store.autoDownloadUpdates
-        autoDownloadCheckbox.setOnCheckedChangeListener { _, checked ->
-            store.autoDownloadUpdates = checked
+        findViewById<Button>(R.id.langToggleButton).setOnClickListener {
+            store.language = if (store.language == "en") "zh-TW" else "en"
+            Toast.makeText(
+                this,
+                if (store.language == "en") "Language: English (toolbar updates immediately)" else "語言：繁體中文（工具列即時切換）",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         hostUrlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 attemptConnect(hostUrlInput.text.toString())
                 true
-            } else {
-                false
-            }
+            } else false
         }
-
         findViewById<Button>(R.id.connectButton).setOnClickListener {
             attemptConnect(hostUrlInput.text.toString())
         }
-
-        findViewById<Button>(R.id.tailscaleAppButton).setOnClickListener {
-            launchExternalTailscaleApp()
-        }
+        findViewById<Button>(R.id.tailscaleAppButton).setOnClickListener { launchExternalTailscale() }
 
         channelStableButton.setOnClickListener {
             store.updateChannel = UpdatePolicy.Channel.STABLE
@@ -239,21 +110,10 @@ class MainActivity : AppCompatActivity() {
             syncChannelButtons()
             runUpdateCheck(manual = true)
         }
-
-        findViewById<Button>(R.id.checkUpdateButton).setOnClickListener {
-            runUpdateCheck(manual = true)
-        }
-
-        installUpdateButton.setOnClickListener {
-            confirmAndInstallUpdate()
-        }
-
-        findViewById<Button>(R.id.releaseHistoryButton).setOnClickListener {
-            openExternalBrowser(BuildConfig.RELEASES_URL)
-        }
-        findViewById<Button>(R.id.sourceLinkButton).setOnClickListener {
-            openExternalBrowser(BuildConfig.SOURCE_URL)
-        }
+        findViewById<Button>(R.id.checkUpdateButton).setOnClickListener { runUpdateCheck(manual = true) }
+        installUpdateButton.setOnClickListener { confirmInstallUpdate() }
+        findViewById<Button>(R.id.releaseHistoryButton).setOnClickListener { openBrowser(BuildConfig.RELEASES_URL) }
+        findViewById<Button>(R.id.sourceLinkButton).setOnClickListener { openBrowser(BuildConfig.SOURCE_URL) }
         findViewById<Button>(R.id.codecDiagButton).setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Hardware Decoder Diagnostics")
@@ -261,27 +121,26 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("OK", null)
                 .show()
         }
-
-        findViewById<Button>(R.id.exitViewerButton).setOnClickListener {
-            exitViewer()
-        }
     }
 
     private fun attemptConnect(rawInput: String) {
         connectErrorText.visibility = View.GONE
         val validation = HostAllowlist.normalizeAndValidate(rawInput, store.getApprovedLanHosts())
         if (!validation.allowed) {
-            // If the user explicitly typed a private RFC 1918 LAN HTTPS IP, ask for explicit opt-in.
             val candidateHost = try {
                 val withScheme = if (rawInput.contains("://")) rawInput.trim() else "https://${rawInput.trim()}"
                 URI(withScheme).host?.lowercase() ?: ""
-            } catch (_: Exception) {
-                ""
-            }
+            } catch (_: Exception) { "" }
             if (HostAllowlist.isPrivateLanIpv4(candidateHost)) {
+                val isHttp = rawInput.trim().startsWith("http://", ignoreCase = true)
+                val msg = if (isHttp) {
+                    "Allow private LAN Direct HTTP signaling to $candidateHost? Passcode authentication is required and video/audio/input remain encrypted with WebRTC DTLS-SRTP."
+                } else {
+                    "Trust private LAN HTTPS host $candidateHost? TLS certificate validation remains strictly enforced."
+                }
                 AlertDialog.Builder(this)
-                    .setTitle("Trust Private LAN HTTPS Host?")
-                    .setMessage("Allow HTTPS connection to private LAN host $candidateHost? TLS certificate validation remains strictly enforced.")
+                    .setTitle("Trust Private LAN Host?")
+                    .setMessage(msg)
                     .setPositiveButton("Trust & Connect") { _, _ ->
                         store.approveLanHost(candidateHost)
                         attemptConnect(rawInput)
@@ -290,84 +149,81 @@ class MainActivity : AppCompatActivity() {
                     .show()
                 return
             }
-            showConnectError(validation.reason)
+            connectErrorText.text = validation.reason
+            connectErrorText.visibility = View.VISIBLE
             return
         }
 
-        activeOriginKey = validation.originKey
-        activeStreaming = true
-        store.recordConnection(validation.normalizedUrl)
-        renderHistory()
-        enterViewer(validation.normalizedUrl)
+        probeAndLaunch(validation.originKey, validation.normalizedUrl)
     }
 
-    private fun enterViewer(url: String) {
-        homeContainer.visibility = View.GONE
-        viewerContainer.visibility = View.VISIBLE
-        applyImmersiveMode(true)
-        applyKeepScreenOn()
-        webView.onResume()
-        webView.loadUrl(url)
-        webView.requestFocus()
-    }
-
-    private fun exitViewer() {
-        activeStreaming = false
-        webView.evaluateJavascript("window.dispatchEvent(new Event('pagehide'));", null)
-        webView.loadUrl("about:blank")
-        activeOriginKey = null
-        viewerContainer.visibility = View.GONE
-        homeContainer.visibility = View.VISIBLE
-        applyImmersiveMode(false)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    private fun applyImmersiveMode(immersive: Boolean) {
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        if (immersive) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    private fun applyKeepScreenOn() {
-        if (viewerContainer.visibility == View.VISIBLE && store.keepScreenOn) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
-
-    private fun launchExternalTailscaleApp() {
-        val pkg = "com.tailscale.ipn"
-        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
-        if (launchIntent != null) {
-            startActivity(launchIntent)
-        } else {
-            AlertDialog.Builder(this)
-                .setTitle("Tailscale App Required")
-                .setMessage("TailRemote_Extend uses the official external Tailscale app rather than embedding a VPN. Install Tailscale from Google Play?")
-                .setPositiveButton("Open Play Store") { _, _ ->
-                    openExternalBrowser("https://play.google.com/store/apps/details?id=$pkg")
+    private fun probeAndLaunch(originKey: String, normalizedUrl: String, knownCookie: String = "") {
+        connectErrorText.visibility = View.GONE
+        bg.execute {
+            val api = HostApiClient(originKey).apply { directCookie = knownCookie }
+            val st = api.fetchStatus()
+            runOnUiThread {
+                if (st.authRequired) {
+                    showPasscodeDialog(originKey, normalizedUrl)
+                    return@runOnUiThread
                 }
-                .setNegativeButton("Cancel", null)
-                .show()
+                if (!st.ok) {
+                    connectErrorText.text = "Cannot reach host: ${st.error}"
+                    connectErrorText.visibility = View.VISIBLE
+                    return@runOnUiThread
+                }
+                store.recordConnection(normalizedUrl, st.hostName.ifEmpty { normalizedUrl })
+                renderHistory()
+                startActivity(
+                    Intent(this, ViewerActivity::class.java).apply {
+                        putExtra(ViewerActivity.EXTRA_ORIGIN_KEY, originKey)
+                        putExtra(ViewerActivity.EXTRA_DIRECT_COOKIE, api.directCookie)
+                        putExtra(ViewerActivity.EXTRA_HOST_NAME, st.hostName)
+                    }
+                )
+            }
         }
+    }
+
+    private fun showPasscodeDialog(originKey: String, normalizedUrl: String) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint = "Host Direct passcode"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("LAN Direct Authentication")
+            .setMessage("Enter the passcode shown in the Windows Host panel for $originKey:")
+            .setView(input)
+            .setPositiveButton("Sign In") { _, _ ->
+                val pw = input.text.toString().trim()
+                bg.execute {
+                    val api = HostApiClient(originKey)
+                    val (ok, err) = api.authenticateDirect(pw)
+                    runOnUiThread {
+                        if (!ok) {
+                            connectErrorText.text = err
+                            connectErrorText.visibility = View.VISIBLE
+                        } else {
+                            probeAndLaunch(originKey, normalizedUrl, api.directCookie)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun renderHistory() {
         historyContainer.removeAllViews()
         val list = store.getHistory()
         if (list.isEmpty()) {
-            val empty = TextView(this).apply {
-                text = "No recent hosts yet. Enter your Tailscale MagicDNS URL above."
-                setTextColor(0xFF71717A.toInt())
-                textSize = 12f
-            }
-            historyContainer.addView(empty)
+            historyContainer.addView(
+                TextView(this).apply {
+                    text = if (store.language == "en") "No saved hosts yet." else "尚無連線紀錄。"
+                    setTextColor(0xFF71717A.toInt())
+                    textSize = 12f
+                }
+            )
             return
         }
         for (item in list) {
@@ -376,24 +232,35 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 6, 0, 6)
             }
             val connectBtn = Button(this).apply {
-                text = item.url
+                text = (if (item.favorite) "★ " else "") + item.label
                 isAllCaps = false
-                textSize = 12f
-                setTextColor(0xFFE4E4E7.toInt())
-                setBackgroundColor(0xFF27272A.toInt())
+                textSize = 12.5f
+                setTextColor(0xFFF4F5F8.toInt())
+                setBackgroundColor(0xFF1F2430.toInt())
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     hostUrlInput.setText(item.url)
                     attemptConnect(item.url)
                 }
             }
+            val favBtn = Button(this).apply {
+                text = if (item.favorite) "★" else "☆"
+                setTextColor(if (item.favorite) 0xFFFACC15.toInt() else 0xFF9CA3AF.toInt())
+                setBackgroundColor(0xFF1A1E28.toInt())
+                layoutParams = LinearLayout.LayoutParams(104, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = 6
+                }
+                setOnClickListener {
+                    store.toggleFavorite(item.url)
+                    renderHistory()
+                }
+            }
             val delBtn = Button(this).apply {
                 text = "×"
-                textSize = 13f
                 setTextColor(0xFFF87171.toInt())
-                setBackgroundColor(0xFF1F1F23.toInt())
+                setBackgroundColor(0xFF1A1E28.toInt())
                 layoutParams = LinearLayout.LayoutParams(96, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = 8
+                    marginStart = 6
                 }
                 setOnClickListener {
                     store.removeHistory(item.url)
@@ -401,6 +268,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(connectBtn)
+            row.addView(favBtn)
             row.addView(delBtn)
             historyContainer.addView(row)
         }
@@ -408,90 +276,60 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncChannelButtons() {
         val isBeta = store.updateChannel == UpdatePolicy.Channel.BETA
-        channelStableButton.setBackgroundColor(if (!isBeta) 0xFF2563EB.toInt() else 0xFF27272A.toInt())
+        channelStableButton.setBackgroundColor(if (!isBeta) 0xFF2563EB.toInt() else 0xFF242936.toInt())
         channelStableButton.setTextColor(0xFFFFFFFF.toInt())
-        channelBetaButton.setBackgroundColor(if (isBeta) 0xFF2563EB.toInt() else 0xFF27272A.toInt())
+        channelBetaButton.setBackgroundColor(if (isBeta) 0xFF2563EB.toInt() else 0xFF242936.toInt())
         channelBetaButton.setTextColor(0xFFFFFFFF.toInt())
     }
 
     private fun runUpdateCheck(manual: Boolean) {
         val channel = store.updateChannel
-        updateStatusText.text = "Checking ${channel.wire} channel on ${UpdatePolicy.UPDATE_REPO}…"
+        updateStatusText.text = "Checking ${channel.wire} channel…"
         installUpdateButton.visibility = View.GONE
-
-        bgExecutor.execute {
-            val result = updater.checkForUpdate(BuildConfig.VERSION_NAME, channel)
-            lastUpdateCheck = result
+        bg.execute {
+            val res = updater.checkForUpdate(BuildConfig.VERSION_NAME, channel)
+            lastUpdateCheck = res
             downloadedUpdateFile = null
-
             runOnUiThread {
-                if (!result.ok) {
-                    updateStatusText.text = if (manual) {
-                        "Update check failed: ${result.error}"
-                    } else {
-                        "Current: v${BuildConfig.VERSION_NAME} (${channel.wire})"
+                when {
+                    !res.ok -> updateStatusText.text = if (manual) "Check failed: ${res.error}" else "Current: v${BuildConfig.VERSION_NAME} (${channel.wire})"
+                    !res.updateAvailable -> updateStatusText.text = "Up to date: v${BuildConfig.VERSION_NAME} (${channel.wire})"
+                    else -> {
+                        updateStatusText.text = "Update available: v${res.version} (ECDSA P-256 verified ✓)"
+                        installUpdateButton.visibility = View.VISIBLE
                     }
-                    return@runOnUiThread
                 }
-                if (!result.updateAvailable) {
-                    updateStatusText.text = "Up to date: v${BuildConfig.VERSION_NAME} (${channel.wire} channel)"
-                    return@runOnUiThread
-                }
-                updateStatusText.text =
-                    "Update available: v${result.version} (signature verified ✓)\n${result.notes.take(180)}"
-                installUpdateButton.visibility = View.VISIBLE
             }
-
-            if (result.ok && result.updateAvailable && store.autoDownloadUpdates) {
-                val dl = updater.downloadAndVerifyApk(result)
+            if (res.ok && res.updateAvailable && store.autoDownloadUpdates) {
+                val dl = updater.downloadAndVerifyApk(res)
                 if (dl.ok && dl.apkFile != null) {
                     downloadedUpdateFile = dl.apkFile
                     runOnUiThread {
-                        updateStatusText.text =
-                            "Ready to install: v${result.version} (ECDSA + SHA-256 verified ✓)"
+                        updateStatusText.text = "Ready to install: v${res.version} (SHA-256 verified ✓)"
                     }
                 }
             }
         }
     }
 
-    private fun confirmAndInstallUpdate() {
+    private fun confirmInstallUpdate() {
         val info = lastUpdateCheck ?: return
         if (!info.ok || !info.updateAvailable || !info.signatureVerified) return
-
-        val msg = buildString {
-            append("Download and open Android installer for TailRemote_Extend v${info.version}?\n")
-            append("• Signature verified with pinned ECDSA P-256 key\n")
-            append("• SHA-256 verified before launching system installer\n")
-            if (activeStreaming) {
-                append("• Warning: active remote session will pause during install.")
-            }
-        }
         AlertDialog.Builder(this)
             .setTitle("Install Verified Update")
-            .setMessage(msg)
+            .setMessage("Install TailRemote_Extend v${info.version}?\n• ECDSA P-256 signature verified\n• SHA-256 verified before installer handoff")
             .setPositiveButton("Install") { _, _ ->
                 installUpdateButton.isEnabled = false
-                updateStatusText.text = "Downloading & verifying v${info.version}…"
-                bgExecutor.execute {
-                    val readyFile = downloadedUpdateFile?.takeIf { it.exists() }
-                    val dl = if (readyFile != null) {
-                        AppUpdater.DownloadResult(true, readyFile)
-                    } else {
-                        updater.downloadAndVerifyApk(info) { pct ->
-                            runOnUiThread {
-                                updateStatusText.text = "Downloading v${info.version}… $pct%"
-                            }
-                        }
-                    }
+                bg.execute {
+                    val ready = downloadedUpdateFile?.takeIf { it.exists() }
+                    val dl = if (ready != null) AppUpdater.DownloadResult(true, ready) else updater.downloadAndVerifyApk(info)
                     runOnUiThread {
                         installUpdateButton.isEnabled = true
                         if (!dl.ok || dl.apkFile == null) {
-                            updateStatusText.text = "Update failed: ${dl.error} (existing version preserved)"
+                            updateStatusText.text = "Update failed: ${dl.error}"
                             return@runOnUiThread
                         }
                         downloadedUpdateFile = dl.apkFile
-                        updateStatusText.text = "Verified ✓ Opening Android installer…"
                         startActivity(updater.buildInstallIntent(dl.apkFile))
                     }
                 }
@@ -500,159 +338,19 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showConnectError(msg: String) {
-        connectErrorText.text = msg
-        connectErrorText.visibility = View.VISIBLE
+    private fun launchExternalTailscale() {
+        val pkg = "com.tailscale.ipn"
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+        if (intent != null) startActivity(intent)
+        else openBrowser("https://play.google.com/store/apps/details?id=$pkg")
     }
 
-    private fun preferHighRefreshDisplayMode() {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return
-        try {
-            val currentDisplay = display ?: return
-            val bestMode = currentDisplay.supportedModes
-                .filter { it.physicalWidth == currentDisplay.mode.physicalWidth && it.physicalHeight == currentDisplay.mode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-            if (bestMode != null && bestMode.refreshRate > currentDisplay.mode.refreshRate) {
-                val attrs = window.attributes
-                attrs.preferredDisplayModeId = bestMode.modeId
-                window.attributes = attrs
-            }
-        } catch (_: Exception) {
-            // Keep default system display mode if device disallows refresh override.
-        }
-    }
-
-    private fun openExternalBrowser(url: String) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (_: Exception) {
-            Toast.makeText(this, "No browser available to open link.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun registerNetworkRecovery() {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                runOnUiThread {
-                    if (viewerContainer.visibility == View.VISIBLE) {
-                        webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
-                    }
-                }
-            }
-        }
-        networkCallback = cb
-        try {
-            cm.registerDefaultNetworkCallback(cb)
-        } catch (_: Exception) {
-            networkCallback = null
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (viewerContainer.visibility == View.VISIBLE) {
-            applyImmersiveMode(true)
-            applyKeepScreenOn()
-            webView.onResume()
-            webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
-        }
-    }
-
-    override fun onPause() {
-        if (viewerContainer.visibility == View.VISIBLE) {
-            webView.onPause()
-        }
-        super.onPause()
+    private fun openBrowser(url: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
-        networkCallback?.let { cb ->
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            try { cm?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
-        }
-        bgExecutor.shutdownNow()
-        webView.destroy()
+        bg.shutdownNow()
         super.onDestroy()
-    }
-
-    /**
-     * Restricted JS bridge exposed ONLY to the currently validated trusted host origin.
-     * Every call verifies the live WebView origin before accessing Android clipboard or settings.
-     */
-    inner class TrustedJsBridge {
-        private fun isAuthorizedOrigin(): Boolean {
-            var ok = false
-            val latch = java.util.concurrent.CountDownLatch(1)
-            runOnUiThread {
-                ok = HostAllowlist.isSameTrustedOrigin(webView.url, activeOriginKey)
-                latch.countDown()
-            }
-            latch.await()
-            return ok
-        }
-
-        @JavascriptInterface
-        fun readClipboardText(): String {
-            if (!isAuthorizedOrigin()) return ""
-            var result = ""
-            val latch = java.util.concurrent.CountDownLatch(1)
-            runOnUiThread {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                result = cm?.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString() ?: ""
-                latch.countDown()
-            }
-            latch.await()
-            return result
-        }
-
-        @JavascriptInterface
-        fun writeClipboardText(text: String) {
-            if (!isAuthorizedOrigin()) return
-            runOnUiThread {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("TailRemote_Extend", text))
-            }
-        }
-
-        @JavascriptInterface
-        fun isTailscaleInstalled(): Boolean {
-            if (!isAuthorizedOrigin()) return false
-            return try {
-                packageManager.getPackageInfo("com.tailscale.ipn", PackageManager.GET_ACTIVITIES)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        @JavascriptInterface
-        fun getDeviceMemoryJson(): String {
-            if (!isAuthorizedOrigin()) return "{}"
-            return try {
-                val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-                val memInfo = android.app.ActivityManager.MemoryInfo()
-                am?.getMemoryInfo(memInfo)
-                val dbg = android.os.Debug.MemoryInfo()
-                android.os.Debug.getMemoryInfo(dbg)
-                val totalPssMb = dbg.totalPss / 1024.0
-                val availMb = memInfo.availMem / (1024.0 * 1024.0)
-                val lowMem = memInfo.lowMemory
-                """{"appTotalPssMB":${"%.1f".format(java.util.Locale.US, totalPssMb)},"availSysMB":${"%.1f".format(java.util.Locale.US, availMb)},"lowMemory":$lowMem}"""
-            } catch (_: Exception) {
-                "{}"
-            }
-        }
-
-        @JavascriptInterface
-        fun getCodecDiagnosticsJson(): String {
-            if (!isAuthorizedOrigin()) return "{}"
-            return try {
-                val diag = WebRtcCodecDiagnostics.inspect()
-                """{"h264HwDecoders":${diag.h264HardwareDecoders},"hevcHwDecoders":${diag.hevcHardwareDecoders},"maxConcurrentH264":${diag.maxConcurrentH264},"maxConcurrentHevc":${diag.maxConcurrentHevc},"dual1080p60Ready":${diag.dual1080p60LikelyHardware}}"""
-            } catch (_: Exception) {
-                "{}"
-            }
-        }
     }
 }

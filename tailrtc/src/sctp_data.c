@@ -299,6 +299,9 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                 atomic_store_explicit(&sctp->dc_stream_id_atomic, stream_id, memory_order_release);
             }
             atomic_store_explicit(&sctp->dc_open_atomic, 1, memory_order_release);
+            if (sctp->cfg.on_dc_open) {
+                sctp->cfg.on_dc_open(sctp->cfg.cb_ctx, stream_id, "");
+            }
         }
         return;
     }

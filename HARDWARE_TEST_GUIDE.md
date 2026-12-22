@@ -1,45 +1,54 @@
-# TailRemote_Extend v0.1.0-beta.2 Real-Hardware Test Guide
+# TailRemote_Extend v0.2.0-alpha.1 Real-Hardware Test Guide
 
-Use this checklist on your physical Windows 10/11 PC and Samsung Galaxy Tab S9 (or phone/desktop) to validate items that cannot be executed on the Debian build server.
+Use this checklist on your physical Windows 10/11 PC and Android tablet/phone (e.g., Samsung Galaxy Tab S9 / S25 Ultra) to verify native rewrite features that cannot be tested on headless Debian/CI runners.
 
-## 1. Environment Recording
-- Windows PC: OS build, CPU, GPU model + driver version, physical monitor resolution/Hz/DPI, MttVDD version.
-- Android Device: Model (e.g., Galaxy Tab S9), Android / One UI version, System WebView version, DeX on/off, Wi-Fi band (5 GHz / 6 GHz).
-- Connection path reported in Diagnostics panel: `LAN Direct` / `Tailscale Direct` / `DERP Relay (<region>)`.
+## 1. Environment & In-Place Upgrade Check
+- **Windows Host**: Install `TailRemote_Extend-0.2.0-alpha.1-windows-x64-setup.exe` (or extract portable zip). Record OS build, CPU, GPU driver, monitor resolution/Hz/DPI, MttVDD version.
+- **Windows Native Viewer**: Extract `TailRemote_Extend-0.2.0-alpha.1-windows-viewer-x64.zip` and run `TailRemoteViewer.exe` standalone (no WebView2 Runtime required!).
+- **Android Native App**: Install `TailRemote_Extend-0.2.0-alpha.1-android-release.apk` directly OVER `v0.1.0-beta.2` (`versionCode=10002 -> 20001`, same package ID & permanent signing key). Confirm saved host history & preferences are preserved.
 
-## 2. Cursor Sync (P0)
-- [ ] On initial connect (before touching tablet), move the **Windows physical mouse** around a completely static desktop -> tablet cursor moves immediately away from center and follows accurately.
-- [ ] Move Windows mouse across **primary -> extended virtual display** -> single-display view hides ghost cursor when outside; All-Displays view moves one unified cursor seamlessly across the border.
-- [ ] Verify cursor shape changes (`default`, `text` I-beam, `pointer` hand, `ew-resize` / `ns-resize` window edges).
-- [ ] Test at 25%, 50%, 100%, 200%, 400% client zoom and after panning -> no offset or stuck cursor.
-- [ ] Desktop Native Mode with physical mouse inside window -> verify NO double cursor.
+## 2. Native UI & Discoverability (P0)
+- [ ] **Android Home**: Clean native dark screen (no browser chrome), bilingual (`繁中 / EN`), Favorites & Recent Hosts, `開啟 Tailscale`, `硬體解碼診斷`, Stable / Beta update channel toggle.
+- [ ] **Android Viewer Floating Toolbar**: Collapsible (`▴` / `≡ 工具列`), dockable top/bottom (`↑` / `↓`), 1-tap visible buttons for:
+  - `主螢幕` / `延伸` / `指定` / `全部` / `+VDD`
+  - `RDP` / `TeamViewer`
+  - `32:9` / `垂直` / `拓撲`
+  - `−` / `%` / `+` / `適應` / `1:1` / `平移`
+  - `Auto/30/60/90/120FPS`, `低延遲/平衡/畫質`, `HUD`, `鍵盤`, `全螢幕`, `斷線`
+- [ ] **Windows Native Viewer**: Same clean native Direct2D dark UI, URL input with `Ctrl+V` paste, passcode dialog for LAN Direct, collapsible/dockable toolbar, `F11` fullscreen.
 
-## 3. Frame Rate & Latency (P0)
-- [ ] Open **Stream -> Advanced Diagnostics** and record:
-  - Capture backend (`DXGI` / `WGC` / `WGC_BRIDGE` / `GDI_SOFTWARE`).
-  - Capture FPS / Encode FPS / Receive FPS / Decode FPS / Render FPS.
-  - Network RTT vs Jitter Buffer ms vs Decode ms/f vs Encode ms/f.
-- [ ] Play continuous motion (e.g., 60 fps scrolling / video / UFO test) with:
-  - `Low Latency` + `60 FPS` (target: stable 60 FPS on LAN, low jitter buffer ~0–10ms).
-  - `Low Latency` + `120 FPS` (if host display/VDD & GPU support 120 Hz).
-  - `Balanced` vs `Quality` profiles.
-- [ ] Stop motion on desktop -> confirm static backoff lowers idle FPS/bandwidth; move window again -> confirm instant recovery to target FPS.
-- [ ] Compare `Tailscale Direct` vs `LAN Direct` and `Android APK` vs `Chrome/Edge`.
+## 3. RDP & TeamViewer Touch Modes (P0)
+- [ ] **RDP Mode (Absolute)**:
+  - Tap directly on desktop icons/buttons -> cursor jumps to touch point and left-clicks.
+  - Long-press (~350 ms) -> opens context menu (right-click) at touch location.
+  - Single-finger drag -> moves/selects/drags window directly.
+- [ ] **TeamViewer Mode (Relative Trackpad)**:
+  - Drag anywhere on screen -> cursor moves relatively by distance & direction.
+  - Lift finger and touch a completely different corner -> cursor MUST NOT jump.
+  - Single tap -> left-click at current cursor location.
+  - Long-press -> right-click at current cursor location.
+  - Double-tap-and-hold-drag -> drags window/selection at current cursor.
+- [ ] **Common Multi-Touch & Mode Switch**:
+  - Switch `RDP` <-> `TeamViewer` mid-session without reconnecting.
+  - 2-finger slide scrolls; 2-finger pinch zooms smoothly between 25%–400%; 3-finger slide (or `平移` lock) pans.
+- [ ] **S Pen & DeX (Android)**: S Pen hover moves cursor; barrel button right-clicks; DeX window resize keeps WebRTC session live without reconnect.
+- [ ] **Windows Native Desktop Input**: Mouse L/R/M/side buttons, wheel, hover, drag, IME Chinese composition (no duplicate/dropped chars), `捕捉` (`WH_KEYBOARD_LL`) + `Ctrl+Alt+Pause` release, `Ctrl+Alt+End` -> SAS, Alt-Tab away releases all held keys.
 
-## 4. Operation Modes & Gestures (P1)
-- [ ] **RDP Touch Mode**: tap = left click at point; long press = right click; single-finger drag = move/drag; double tap = double click; S Pen hover & barrel button.
-- [ ] **TeamViewer Relative Mode**: swipe moves cursor relatively; lift & touch elsewhere does NOT jump cursor; double-tap-and-hold drags; adjust Relative Speed (0.8×–2.4×) and Follow Cursor.
-- [ ] **Desktop Native Mode**: physical mouse hover/left/right/middle/X1/X2/wheel; keyboard repeat & chords (`Ctrl+C/V`, `Alt+Tab`, `Win+D`); Chinese IME typing (no double/dropped characters); capture mode toggle + release hotkey (`Ctrl+Alt+Pause`); focus loss releases all held keys.
-- [ ] **Common Gestures**: 2-finger parallel slide = scroll; 2-finger pinch = client-side zoom (confirm Windows Display Settings resolution/DPI unchanged!); floating toolbar drag, resize (`S/M/L`), hide/show.
+## 4. Multi-Display Stitching & Zoom (P0)
+- [ ] Auto-extend creates/reuses genuine Windows extended virtual display without altering physical monitor resolution/DPI.
+- [ ] Drag a Windows window from Primary onto Extended display and release cleanly (no stuck button!).
+- [ ] Switch `主螢幕` / `延伸` / `指定` / `全部` -> virtual monitor stays attached and window layout is unchanged.
+- [ ] `32:9` horizontal mode renders dual 1920×1080 as 3840×1080 side-by-side; test `垂直` (1920×2160) and `拓撲` (negative-coord / mixed-DPI / rotated monitors).
+- [ ] Zoom `25%–400%`, `適應`, and `1:1` -> confirm Windows Display Settings resolution/DPI NEVER change.
 
-## 5. Multi-Display & Windows Native Viewer (P1)
-- [ ] Auto-Extend on Connect creates extended virtual monitor without altering physical monitor resolution/DPI.
-- [ ] Dual 1920×1080 horizontal All-Displays workspace renders as 3840×1080 (32:9); test vertical, actual negative-coord, and custom layouts.
-- [ ] Cross-display window drag completes cleanly without stuck mouse button.
-- [ ] Reconnect after temporary Wi-Fi drop & after switching away to another Android app (e.g., Tailscale).
-- [ ] Test `TailRemoteViewer.exe` (Windows Native Viewer) standalone without starting Host.
+## 5. Cursor Sync, FPS & Latency Benchmarks (P0)
+- [ ] Move Windows physical mouse on a static screen -> cursor tracks smoothly independent of video FPS, zero double cursor, accurate shape (`arrow`, `text`, `crosshair`, `wait`).
+- [ ] Record real Diagnostics HUD values on **LAN Direct** vs **Tailscale Direct** vs **DERP**:
+  - Codec (`H.265` / `H.264`) and HW decoder status
+  - `Cap / Enc / Dec / Ren FPS` (target: stable 60 FPS on motion; test 90/120 FPS where supported)
+  - `RTT (ms)` (via `0x18` ping) vs `Est E2E (ms)` (target: ≤ 35 ms LAN, stretch ≤ 20 ms)
+  - Drops / NACK / Bitrate / Host RAM / Android PSS
 
-## 6. Auto-Update (`v0.1.0-beta.1` -> `v0.1.0-beta.2`) (P1)
-- [ ] Windows Host `beta.1` on **Beta** channel detects `v0.1.0-beta.2`; on **Stable** channel ignores `v0.1.0-beta.2`.
-- [ ] Active session prompts before interrupting update install; verify ECDSA P-256 signature & portable rollback.
-- [ ] Android APK `beta.1` (`versionCode=10001`) upgrades directly in-place to `beta.2` (`versionCode=10002`, same permanent signing key) without losing connection history or channel preferences.
+## 6. Auto-Update Channel Safety (P1)
+- [ ] On **Stable** channel, `v0.2.0-alpha.1` is NOT offered.
+- [ ] On **Beta / Alpha** channel, `v0.1.0-beta.2` detects `v0.2.0-alpha.1`, verifies ECDSA P-256 + SHA-256 signatures, and updates cleanly.

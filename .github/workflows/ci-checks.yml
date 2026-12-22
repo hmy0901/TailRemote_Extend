@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - develop
+      - rewrite/native
     paths:
       - 'web/**'
       - 'scripts/minify-web.py'
@@ -152,6 +153,10 @@ jobs:
           /tmp/test_perf_profile
           g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_viewer_config.cpp -o /tmp/test_viewer_config
           /tmp/test_viewer_config
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_workspace_layout.cpp -o /tmp/test_workspace_layout
+          /tmp/test_workspace_layout
+          g++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti windows/tests/test_input_modes.cpp -o /tmp/test_input_modes
+          /tmp/test_input_modes
 
       - name: Run headless Chromium web smoke test
         run: python3 tests/web_smoke.py

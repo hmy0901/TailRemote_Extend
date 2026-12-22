@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!-- Cleartext transport is permitted ONLY for explicitly user-approved RFC 1918 LAN Direct
+         passcode sessions enforced by HostAllowlist.kt. All Tailscale (*.ts.net, 100.64.0.0/10,
+         fd7a:115c:a1e0::/48) and external hosts strictly require HTTPS with system CA verification. -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

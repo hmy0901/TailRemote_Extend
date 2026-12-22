@@ -483,15 +483,15 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
     sctp_flush_tx(sctp, now_ms);
 }
 
-static int sctp_enqueue_user(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, bool is_binary)
+static int sctp_enqueue_user_stream(tailrtc_sctp_t *sctp, uint16_t sid,
+                                    const uint8_t *data, size_t len, bool is_binary)
 {
     if (!sctp || (!data && len > 0) || len > TAILRTC_SCTP_MAX_MSG_SIZE) {
         return -1;
     }
-    if (!atomic_load_explicit(&sctp->dc_open_atomic, memory_order_acquire)) {
+    if (!atomic_load_explicit(&sctp->established_atomic, memory_order_acquire)) {
         return -2;
     }
-    uint16_t sid = atomic_load_explicit(&sctp->dc_stream_id_atomic, memory_order_acquire);
 
     tailrtc_mutex_lock(&sctp->tx_msg_lock);
     uint32_t msg_used = sctp->tx_msg_head - sctp->tx_msg_tail;
@@ -527,6 +527,15 @@ static int sctp_enqueue_user(tailrtc_sctp_t *sctp, const uint8_t *data, size_t l
     return 0;
 }
 
+static int sctp_enqueue_user(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, bool is_binary)
+{
+    if (!sctp || !atomic_load_explicit(&sctp->dc_open_atomic, memory_order_acquire)) {
+        return -2;
+    }
+    uint16_t sid = atomic_load_explicit(&sctp->dc_stream_id_atomic, memory_order_acquire);
+    return sctp_enqueue_user_stream(sctp, sid, data, len, is_binary);
+}
+
 int tailrtc_sctp_enqueue_text(tailrtc_sctp_t *sctp, const char *utf8, size_t len)
 {
     return sctp_enqueue_user(sctp, (const uint8_t *)utf8, len, false);
@@ -535,6 +544,12 @@ int tailrtc_sctp_enqueue_text(tailrtc_sctp_t *sctp, const char *utf8, size_t len
 int tailrtc_sctp_enqueue_binary(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len)
 {
     return sctp_enqueue_user(sctp, data, len, true);
+}
+
+int tailrtc_sctp_enqueue_on_stream(tailrtc_sctp_t *sctp, uint16_t stream_id,
+                                   const uint8_t *data, size_t len, int is_binary)
+{
+    return sctp_enqueue_user_stream(sctp, stream_id, data, len, is_binary != 0);
 }
 
 int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,

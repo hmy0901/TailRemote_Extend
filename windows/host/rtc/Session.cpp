@@ -164,6 +164,22 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
         self->input_.receiveBinary(data, len);
         return;
     }
+    if (data[0] == cursor::kBinLatencyPing && len >= cursor::kLatencyPingRequestSize) {
+        const uint64_t clientTsUs = cursor::readLe64(data + 1);
+        LARGE_INTEGER freq{}, counter{};
+        uint64_t hostTsUs = 0;
+        if (QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&counter) && freq.QuadPart > 0) {
+            hostTsUs = static_cast<uint64_t>(
+                (static_cast<long double>(counter.QuadPart) * 1000000.0L) /
+                static_cast<long double>(freq.QuadPart));
+        } else {
+            hostTsUs = GetTickCount64() * 1000ULL;
+        }
+        uint8_t pong[cursor::kLatencyPingResponseSize]{};
+        cursor::encodeLatencyPong(clientTsUs, hostTsUs, pong);
+        self->sendBinary(pong, sizeof(pong));
+        return;
+    }
     std::string_view msg(reinterpret_cast<const char*>(data), len);
     if (msg == "release-inputs") {
         self->input_.release();

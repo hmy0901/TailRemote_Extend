@@ -3,7 +3,6 @@ param(
     [ValidateSet('x64')][string]$Architecture='x64',
     [string]$Version='2.0.0',
     [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
-    [string]$WebView2Dir='',
     [switch]$Tests,
     [switch]$UnitTests,
     [switch]$HttpTests
@@ -27,9 +26,6 @@ $cmakeArgs = @(
     "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests",
     "-DTAILREMOTE_VERSION=$Version"
 )
-if ($WebView2Dir) {
-    $cmakeArgs += "-DTAILREMOTE_WEBVIEW2_DIR=$WebView2Dir"
-}
 & cmake @cmakeArgs | Out-Host
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
 & cmake --build $build --config Release --parallel | Out-Host

@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "0.1.0-beta.2"
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10002
+val appVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "0.2.0-alpha.1"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 20001
 
 val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
@@ -88,7 +88,39 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.constraintlayout:constraintlayout:2.2.0")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}
+
+// Fail build if any WebView / androidx.webkit dependency sneaks back into main sources.
+tasks.register("verifyNoWebView") {
+    group = "verification"
+    description = "Ensures Android app contains zero WebView or androidx.webkit references."
+    doLast {
+        val mainDir = file("src/main")
+        val forbidden = listOf(
+            Regex("""android\.webkit\.WebView"""),
+            Regex("""androidx\.webkit"""),
+            Regex("""<WebView\b"""),
+            Regex("""JavascriptInterface""")
+        )
+        val hits = mutableListOf<String>()
+        mainDir.walkTopDown().filter { it.isFile }.forEach { f ->
+            if (f.extension in setOf("kt", "java", "xml")) {
+                val text = f.readText()
+                forbidden.forEach { rx ->
+                    if (rx.containsMatchIn(text)) {
+                        hits.add("${f.relativeTo(projectDir)} matched ${rx.pattern}")
+                    }
+                }
+            }
+        }
+        if (hits.isNotEmpty()) {
+            throw GradleException("WebView reference detected in native Android app:\n" + hits.joinToString("\n"))
+        }
+        println("verifyNoWebView: CLEAN (zero WebView/JavascriptInterface references in src/main)")
+    }
 }

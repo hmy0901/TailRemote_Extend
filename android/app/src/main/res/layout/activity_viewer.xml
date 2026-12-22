@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0A0B0E">
+
+    <!-- Zero-copy GPU multi-display compositor -->
+    <com.hmy0901.tailremote.extend.MultiDisplayGlView
+        android:id="@+id/glCompositor"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="true"
+        android:focusableInTouchMode="true" />
+
+    <!-- Hidden EditText used for native IME / soft keyboard text forwarding -->
+    <EditText
+        android:id="@+id/imeInputBridge"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:alpha="0"
+        android:imeOptions="flagNoExtractUi|actionNone"
+        android:inputType="textNoSuggestions|textMultiLine" />
+
+    <!-- Compact Diagnostics HUD (clearly separates RTT from Est. E2E) -->
+    <TextView
+        android:id="@+id/diagHud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="58dp"
+        android:background="#CC10131A"
+        android:fontFamily="monospace"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="6dp"
+        android:textColor="#E5E7EB"
+        android:textSize="10.5sp" />
+
+    <!-- Collapsed floating toolbar toggle pill -->
+    <Button
+        android:id="@+id/toolbarExpandPill"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="8dp"
+        android:backgroundTint="#DD141822"
+        android:minWidth="0dp"
+        android:paddingHorizontal="14dp"
+        android:text="≡ Toolbar"
+        android:textAllCaps="false"
+        android:textColor="#F4F5F8"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
+    <!-- Collapsible / dockable native floating toolbar -->
+    <HorizontalScrollView
+        android:id="@+id/floatingToolbarContainer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginHorizontal="8dp"
+        android:layout_marginTop="8dp"
+        android:background="#E611141C"
+        android:paddingHorizontal="4dp"
+        android:paddingVertical="4dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/floatingToolbarRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
+    <!-- Special Shortcut Bar (shown alongside soft keyboard) -->
+    <HorizontalScrollView
+        android:id="@+id/shortcutBarContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#E610131A"
+        android:padding="4dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/shortcutBarRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+</FrameLayout>
