@@ -170,10 +170,11 @@ export function createCursorSyncController({ now = () => performance.now() } = {
     }
     // TeamViewer relative touch always needs a visible remote cursor (unless embedded in video).
     if (operationMode === 'teamviewer') return true;
-    // RDP absolute touch shows the synced host cursor when host physical mouse moves or
-    // when no hardware mouse is hovering.
+    // RDP absolute touch hides the floating overlay cursor during pure direct touch
+    // (preventing a stuck center cursor) and only shows it when the Windows host
+    // actively reports cursor-state (0x17) without a local mouse hovering.
     if (operationMode === 'rdp') {
-      return !hardwareMouseInStage || lastEventSource === 'host';
+      return Boolean(hostCursor && lastEventSource === 'host' && !hardwareMouseInStage);
     }
     return !hardwarePointer;
   }

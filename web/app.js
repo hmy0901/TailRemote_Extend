@@ -78,6 +78,7 @@ function startViewer() {
   const toolbar = $('toolbar');
   const panel = $('panel');
   let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay, workspace;
+  let refreshTouchMode = () => {};
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
@@ -108,6 +109,7 @@ function startViewer() {
     }
     syncOpModeUi();
     syncFloatingToolbarUi();
+    refreshTouchMode?.();
     input?.releaseAll?.();
     input?.syncCursor?.();
   };
@@ -635,6 +637,16 @@ function startViewer() {
     }
     prefs.hdr = Boolean(prefs.hdr);
     prefs.fps = streamMode(prefs).fps;
+    if (touchViewer) {
+      let hasSavedInputSettings = false;
+      try {
+        hasSavedInputSettings = Boolean(localStorage.getItem('tailremote_extend.inputSettings.v1'));
+      } catch {}
+      if (!hasSavedInputSettings) {
+        inputSettings = { ...inputSettings, mode: prefs.touch === 'direct' ? 'rdp' : 'teamviewer' };
+        syncOpModeUi();
+      }
+    }
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
     localStorage.setItem('tailremote.lastDisplay', display.id);
@@ -1164,16 +1176,23 @@ function startViewer() {
     restoreStageFocus,
     getMoreLabel: () => t('toolbar.displayTitle'),
   });
-  const { refreshTouchMode } = installMobileUI({
+  ({ refreshTouchMode } = installMobileUI({
     touchViewer,
     zoom,
     input,
     getHost,
     getPrefs,
     save,
+    onTouchModeChange: (touch) => {
+      inputSettings = saveInputSettings({ ...inputSettings, mode: touch === 'direct' ? 'rdp' : 'teamviewer' });
+      syncOpModeUi();
+      syncFloatingToolbarUi();
+      input?.releaseAll?.();
+      input?.syncCursor?.();
+    },
     closePanel: panels.closePanel,
     restoreStageFocus,
-  });
+  }));
 
   window.addEventListener('popstate', load);
   window.addEventListener('pagehide', () => {

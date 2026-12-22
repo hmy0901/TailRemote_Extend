@@ -16,6 +16,7 @@ export function installMobileUI({
   getHost,
   getPrefs,
   save,
+  onTouchModeChange,
   closePanel,
   restoreStageFocus,
 }) {
@@ -77,6 +78,7 @@ export function installMobileUI({
     if (!prefs) return;
     prefs.touch = prefs.touch === 'direct' ? 'mouse' : 'direct';
     save();
+    onTouchModeChange?.(prefs.touch);
     refreshTouchMode();
     restoreStageFocus?.(mouseButton);
   };

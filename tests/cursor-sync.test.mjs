@@ -158,3 +158,24 @@ test('displayToWorkspacePoint round-trips negative coords, 32:9, zoom 250%, and 
   assert.ok(Math.abs(back.x - 0.3) < 1e-3);
   assert.ok(Math.abs(back.y - 0.6) < 1e-3);
 });
+
+test('RDP mode hides unbacked overlay cursor and shows it on host 0x17 updates', () => {
+  const cs = createCursorSyncController({ now: () => 1000 });
+  cs.setActiveDisplay('D1');
+  assert.equal(cs.shouldRenderOverlayCursor({
+    operationMode: 'rdp',
+    hardwarePointer: false,
+    cursorEmbedded: false,
+    hostCursor: null,
+  }), false);
+
+  cs.applyHostCursorState('D1', {
+    type: 'cursor-state', visible: true, insideDisplay: true, embedded: false, x: 0.2, y: 0.8, seq: 1,
+  });
+  assert.equal(cs.shouldRenderOverlayCursor({
+    operationMode: 'rdp',
+    hardwarePointer: false,
+    cursorEmbedded: false,
+    hostCursor: cs.getAuthoritativeCursor('D1'),
+  }), true);
+});

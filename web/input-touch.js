@@ -482,8 +482,11 @@ export function installTouchInput({
 
   function endDrag() {
     stopEdgeAutoPan();
-    if (gesture?.drag) pointer('up', 0, modifiers());
-    else if (gesture?.longPressed) {
+    if (gesture?.drag) {
+      pointer('up', gesture.longPressButton ?? 0, modifiers());
+      gesture.drag = false;
+      gesture.longPressed = false;
+    } else if (gesture?.longPressed) {
       pointer('up', gesture.longPressButton ?? 2, modifiers());
       gesture.longPressed = false;
     }
@@ -556,6 +559,7 @@ export function installTouchInput({
           const longPressMs = getInputSettings?.()?.longPressMs || 420;
           holdTimer = setTimeout(() => {
             if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
+            gesture.drag = true;
             gesture.longPressed = true;
             gesture.longPressButton = 2;
             gesture.zoomArm = false;
