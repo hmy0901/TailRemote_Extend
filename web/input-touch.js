@@ -483,6 +483,10 @@ export function installTouchInput({
   function endDrag() {
     stopEdgeAutoPan();
     if (gesture?.drag) pointer('up', 0, modifiers());
+    else if (gesture?.longPressed) {
+      pointer('up', gesture.longPressButton ?? 2, modifiers());
+      gesture.longPressed = false;
+    }
     clearTimeout(holdTimer);
   }
 
@@ -553,12 +557,12 @@ export function installTouchInput({
           holdTimer = setTimeout(() => {
             if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
             gesture.longPressed = true;
+            gesture.longPressButton = 2;
             gesture.zoomArm = false;
             clearPendingTap();
-            // RDP absolute touch: long press sends right click at touch location.
+            // RDP absolute touch: hold right button down while finger stays pressed, release on touchend.
             pointer('move', 0, modifiers());
             pointer('down', 2, modifiers());
-            pointer('up', 2, modifiers());
             try { navigator.vibrate?.(12); } catch {}
           }, longPressMs);
         }
@@ -569,8 +573,8 @@ export function installTouchInput({
           holdTimer = setTimeout(() => {
             if (!gesture || gesture.moved) return;
             gesture.longPressed = true;
+            gesture.longPressButton = 2;
             pointer('down', 2, modifiers());
-            pointer('up', 2, modifiers());
             try { navigator.vibrate?.(12); } catch {}
           }, longPressMs);
         }
@@ -676,7 +680,7 @@ export function installTouchInput({
       if (event.targetTouches.length) return;
       if (gesture.drag) endDrag();
       else if (gesture.longPressed) {
-        // Already emitted right click on long-press timer.
+        pointer('up', gesture.longPressButton ?? 2, modifiers());
       } else if (gesture.kind === 'oneHandZoom') {
         zoom.settle?.();
       } else if (gesture.kind === 'pinch' || gesture.kind === 'pan') {

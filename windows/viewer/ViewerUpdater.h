@@ -3,6 +3,13 @@
 #include "../../shared/UpdatePolicy.h"
 #include <string>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <vector>
+#endif
+
 namespace tv::viewer {
 
 struct ViewerUpdateStatus {
@@ -19,11 +26,6 @@ struct ViewerUpdateStatus {
 };
 
 #ifdef _WIN32
-#include <windows.h>
-#include <winhttp.h>
-#include <bcrypt.h>
-#include <vector>
-
 inline std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
     int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -35,7 +37,7 @@ inline std::wstring utf8ToWide(const std::string& s) {
 
 inline bool fetchHttpsText(const std::string& url, std::string& bodyOut, std::string& errOut) {
     bodyOut.clear();
-    if (!tv::update::isAllowedReleaseUrl(url)) {
+    if (!tv::updater::policy::isApprovedReleaseAssetUrl(url)) {
         errOut = "Blocked untrusted update URL";
         return false;
     }
