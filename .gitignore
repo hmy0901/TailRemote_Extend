@@ -7,3 +7,15 @@ macos/dist/
 __pycache__/
 dist/
 tailrtc/.deps/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/app/build/
+android/build/
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.env
+release-artifacts/

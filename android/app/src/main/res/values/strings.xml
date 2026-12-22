@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TailRemote_Extend</string>
+    <string name="connect_hint">https://your-pc.tailnet.ts.net:7443</string>
+    <string name="connect_action">Connect</string>
+    <string name="open_tailscale">Open Tailscale App</string>
+    <string name="keep_screen_on">Keep screen awake while streaming</string>
+    <string name="auto_download_updates">Auto-download verified updates</string>
+    <string name="check_updates">Check Updates</string>
+    <string name="install_update">Install Update</string>
+    <string name="release_history">Release History</string>
+    <string name="source_code_agpl">Source Code (AGPL-3.0)</string>
+    <string name="codec_diag">Decoder Diagnostics</string>
+    <string name="disconnect_viewer">Back to Hosts</string>
+</resources>
